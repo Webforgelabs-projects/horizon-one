@@ -1,17 +1,29 @@
-<div align="center">
-  <img src="docs/images/horizon.png" width="94" alt="Horizon One icon">
-  <h1>Horizon One</h1>
-  <p><strong>Beyond the ordinary.</strong></p>
-  <p>A native Android browser by Webforgelabs. Organize tabs around the way you work and return to a space from the start page.</p>
-  <p><a href="https://github.com/Webforgelabs-projects/horizon-one/releases/latest"><strong>Download for Android</strong></a> · <a href="https://horizon-one1.netlify.app/">Website</a> · <a href="https://horizon-one1.netlify.app/support">Support</a></p>
-</div>
+<p align="center">
+  <img src="docs/images/horizon.png" width="96" height="96" alt="Horizon One app icon">
+</p>
 
-## Screenshots
+<h1 align="center">Horizon One</h1>
+
+<p align="center"><strong>Beyond the ordinary.</strong></p>
+
+<p align="center">A native Android browser by Webforgelabs. Organize tabs around the way you work and return to a space from the start page.</p>
 
 <p align="center">
-  <img src="docs/images/spaces.png" width="31%" alt="Start page with spaces">
-  <img src="docs/images/tabs.png" width="31%" alt="Tab manager">
-  <img src="docs/images/settings.png" width="31%" alt="Browser settings">
+  <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-45494f">
+  <img alt="Native Android" src="https://img.shields.io/badge/Native-Android-45494f">
+  <img alt="No account required" src="https://img.shields.io/badge/Account-not%20required-45494f">
+  <a href="LICENSE"><img alt="AGPL-3.0-only" src="https://img.shields.io/badge/License-AGPL--3.0--only-45494f"></a>
+</p>
+
+<p align="center">
+  <a href="https://horizon-one1.netlify.app/">Website</a> ·
+  <a href="https://github.com/Webforgelabs-projects/horizon-one/releases/latest">Download</a> ·
+  <a href="https://github.com/Webforgelabs-projects/horizon-one/releases">Releases</a> ·
+  <a href="https://horizon-one1.netlify.app/support">Support the developer</a>
+</p>
+
+<p align="center">
+  <img src="docs/images/banner.png" width="100%" alt="Horizon One">
 </p>
 
 ## Features
@@ -29,9 +41,9 @@ Android 10 or later and an up-to-date Android System WebView. Private browsing r
 
 Install JDK 21, Android SDK Platform 37.2 and Build Tools 36.0.0. Set `ANDROID_HOME` to the SDK directory. From the repository root, run
 
-```sh
+~~~sh
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
-```
+~~~
 
 The unsigned APK is written to `app/build/outputs/apk/release/app-release-unsigned.apk`. Sign it with your own key for a separate installation. Only builds signed with the official certificate can update an official installation.
 
@@ -39,4 +51,6 @@ The unsigned APK is written to `app/build/outputs/apk/release/app-release-unsign
 
 Horizon One is licensed under [AGPL-3.0-only](LICENSE). [Third-party components](app/src/main/assets/THIRD-PARTY-NOTICES.md) retain their respective licenses.
 
-[Report an issue](https://github.com/Webforgelabs-projects/horizon-one/issues) · [Source repository](https://github.com/Webforgelabs-projects/horizon-one)
+---
+
+Developed by **Webforgelabs**
