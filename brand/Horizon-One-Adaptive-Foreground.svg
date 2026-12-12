@@ -1,0 +1,13 @@
+<svg viewBox="0 0 108 108" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="pearl" gradientUnits="userSpaceOnUse" x1="27" y1="37" x2="81" y2="75">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset=".45" stop-color="#D5DDEF"/>
+      <stop offset="1" stop-color="#818BAD"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(54 51.5) scale(.82) translate(-54 -54)" fill="none" stroke-linecap="round">
+    <path d="M30 61 A24 24 0 0 1 78 61 M27 69 H81" stroke="url(#pearl)" stroke-width="4.8"/>
+    <path d="M41 78 H67" stroke="#9AA4C1" stroke-width="2.5"/>
+  </g>
+</svg>

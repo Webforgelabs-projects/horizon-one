@@ -1,0 +1,67 @@
+package app.horizon.one
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import android.widget.ImageView
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
+
+internal class Favicons(private val host: MainActivity) {
+    private val bitmaps = LruCache<String, Bitmap>(40)
+    private val cache by lazy { host.cacheDir.resolve("site-icons-v2") }
+
+    private fun origin(url: String): String? {
+        val web = Address.web(url) ?: return null
+        val uri = URI(web)
+        if (uri.scheme != "https") return null
+        return "${uri.scheme}://${uri.rawAuthority}"
+    }
+
+    private fun key(origin: String) = MessageDigest.getInstance("SHA-256").digest(origin.encodeToByteArray())
+        .joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    fun remember(url: String, bitmap: Bitmap) {
+        val origin = origin(url) ?: return
+        val key = key(origin)
+        if (bitmap.width !in 1..512 || bitmap.height !in 1..512) return
+        val factor = minOf(1f, 48f / maxOf(bitmap.width, bitmap.height))
+        val scaled = Bitmap.createScaledBitmap(bitmap, (bitmap.width * factor).toInt().coerceAtLeast(1),
+            (bitmap.height * factor).toInt().coerceAtLeast(1), true)
+        if (bitmaps.get(key)?.sameAs(scaled) == true) return
+        bitmaps.put(key, scaled)
+        host.disk { runCatching { persist(cache.resolve("$key.png"), scaled) } }
+    }
+
+    private fun persist(diskFile: File, bitmap: Bitmap) {
+        cache.mkdirs()
+        val target = android.util.AtomicFile(diskFile)
+        val output = target.startWrite()
+        try {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+            target.finishWrite(output)
+        } catch (failure: Exception) {
+            target.failWrite(output)
+            throw failure
+        }
+        cache.listFiles()?.sortedByDescending(File::lastModified)?.drop(256)?.forEach(File::delete)
+    }
+
+    fun bind(view: ImageView, url: String, available: () -> Unit = {}) {
+        val origin = origin(url) ?: return
+        val key = key(origin)
+        view.tag = key
+        bitmaps.get(key)?.let { view.setImageBitmap(it); available(); return }
+        host.disk {
+            val bitmap = runCatching { BitmapFactory.decodeFile(cache.resolve("$key.png").path) }.getOrNull() ?: return@disk
+            host.runOnUiThread {
+                if (view.tag == key && !host.isDestroyed) {
+                    val current = bitmaps.get(key) ?: bitmap.also { bitmaps.put(key, it) }
+                    view.setImageBitmap(current)
+                    available()
+                }
+            }
+        }
+    }
+}

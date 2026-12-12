@@ -1,0 +1,9 @@
+<svg viewBox="0 0 108 108" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="midnight" gradientUnits="userSpaceOnUse" cx="44.28" cy="30.24" r="74">
+      <stop stop-color="#292D3A"/>
+      <stop offset="1" stop-color="#101116"/>
+    </radialGradient>
+  </defs>
+  <path d="M0 0h108v108H0z" fill="url(#midnight)"/>
+</svg>

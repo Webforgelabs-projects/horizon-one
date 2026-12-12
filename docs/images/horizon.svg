@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 72 72">
+  <defs>
+    <radialGradient id="tile" cx=".365" cy=".17" r="1.02778">
+      <stop stop-color="#292D3A"/><stop offset="1" stop-color="#101116"/>
+    </radialGradient>
+    <linearGradient id="pearl" gradientUnits="userSpaceOnUse" x1="27" y1="37" x2="81" y2="75">
+      <stop stop-color="#fff"/><stop offset=".45" stop-color="#D5DDEF"/><stop offset="1" stop-color="#818BAD"/>
+    </linearGradient>
+  </defs>
+  <rect width="72" height="72" rx="16" fill="url(#tile)"/>
+  <g transform="translate(36 33.5) scale(.82) translate(-54 -54)" fill="none" stroke-linecap="round">
+    <path d="M30 61 A24 24 0 0 1 78 61 M27 69 H81" stroke="url(#pearl)" stroke-width="4.8"/>
+    <path d="M41 78 H67" stroke="#9AA4C1" stroke-width="2.5"/>
+  </g>
+</svg>
