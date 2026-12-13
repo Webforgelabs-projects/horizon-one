@@ -178,6 +178,12 @@ internal class Symbol(context: Context, private var name: String, private val in
         fun round(l: Float, t: Float, r: Float, b: Float, radius: Float) =
             canvas.drawRoundRect(RectF(l, t, r, b), radius, radius, paint)
         when (name) {
+            "pageError" -> {
+                round(2.5f, 3.5f, 21.5f, 20.5f, 4f)
+                path(2.5f, 8f, 21.5f, 8f)
+                path(12f, 11.3f, 12f, 14.3f)
+                canvas.drawCircle(12f, 17f, .2f, paint)
+            }
             "home" -> path(3f, 11f, 12f, 4f, 21f, 11f, 19f, 11f, 19f, 20f, 14f, 20f, 14f, 15f, 10f, 15f, 10f, 20f, 5f, 20f, 5f, 11f, 3f, 11f)
             "new" -> { path(5f, 12f, 19f, 12f); path(12f, 5f, 12f, 19f) }
             "tabs" -> {

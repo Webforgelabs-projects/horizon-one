@@ -26,7 +26,6 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.view.ViewCompat
@@ -65,8 +64,7 @@ internal class MainActivity : Activity() {
     internal lateinit var pane: FrameLayout
     internal lateinit var chrome: LinearLayout
     internal lateinit var colors: Palette
-    internal var addressView: TextView? = null
-    private var progress: ProgressBar? = null
+    private var progress: LoadLine? = null
     private var errorView: View? = null
     private var controlsSnapshot: List<Any?> = emptyList()
     private var addressOverlay: View? = null
@@ -79,10 +77,6 @@ internal class MainActivity : Activity() {
     private var menuAnchor: View? = null
     internal val settingValues = mutableMapOf<String, TextView>()
     private var engineIndicator: FrameLayout? = null
-    private var topChrome: View? = null
-    private var floatingBrowserChrome = false
-    private var waitingForPagePaint: Page? = null
-    private var nextChromePlacement: Boolean? = null
     private var pendingLink: String? = null
     private var picked: ((Intent?) -> Unit)? = null
     private var permissions: ((Boolean) -> Unit)? = null
@@ -99,6 +93,7 @@ internal class MainActivity : Activity() {
         window.navigationBarColor = Color.TRANSPARENT
         window.isNavigationBarContrastEnforced = false
         store = sharedStore ?: Store(applicationContext).also { sharedStore = it }
+        Filters.start(applicationContext)
         browser = Browser(this)
         IncognitoNotification.dismiss(this)
         pendingLink = intentUrl(intent)
@@ -159,6 +154,7 @@ internal class MainActivity : Activity() {
             catalog.putAll(rows)
             prefs.clear()
             prefs.putAll(settings)
+            browser.configure()
             after()
         }
     }
@@ -208,6 +204,7 @@ internal class MainActivity : Activity() {
 
     override fun onDestroy() {
         primaryDock?.motion?.cancel()
+        controlMotion?.cancel()
         if (privates.isNotEmpty()) clearPrivateUploads()
         if (::browser.isInitialized) browser.dispose()
         IncognitoNotification.dismiss(this)
@@ -363,11 +360,23 @@ internal class MainActivity : Activity() {
         return !private || allowPrivate()
     }
 
+    private fun createTab(private: Boolean, folder: String = "", url: String = ""): Entry {
+        val group = if (private) "" else folder
+        val siblings = (if (private) privates else list(TAB)).filter { it.folder == group }
+        val first = siblings.minOfOrNull(Entry::order) ?: 0L
+        if (first == Long.MIN_VALUE) {
+            siblings.sortedBy(Entry::order).forEachIndexed { i, entry ->
+                put(entry.copy(order = i.toLong()), private)
+            }
+        }
+        val position = if (first == Long.MIN_VALUE) -1L else first - 1L
+        return Entry(TAB, folder = group, url = url, order = position).also { put(it, private) }
+    }
+
     internal fun newTab(url: String = "", folder: String = "", private: Boolean = privateMode, background: Boolean = false): Boolean {
         if (url.isEmpty() && !tabCreation.acceptBlankRequest(android.os.SystemClock.uptimeMillis())) return false
         if (!reserveTab(private)) return false
-        val item = Entry(TAB, folder = if (private) "" else folder, url = url)
-        put(item, private)
+        val item = createTab(private, folder, url)
         if (!background) openTab(item.id)
         else if (screen != "web") render()
         else updateWeb()
@@ -381,7 +390,7 @@ internal class MainActivity : Activity() {
     }
 
     internal fun popup(private: Boolean): Entry? =
-        if (reserveTab(private)) Entry(TAB).also { put(it, private) } else null
+        if (reserveTab(private)) createTab(private) else null
 
     internal fun discardPopup(item: Entry, private: Boolean) {
         if (private) closeTabs(setOf(item.id)) else remove(item)
@@ -486,7 +495,8 @@ internal class MainActivity : Activity() {
         settingValues.clear()
         updateSuggestionSetting = null
         engineIndicator = null
-        browserBackdrops = emptyList()
+        controlMotion?.cancel()
+        controlMotion = null
         val previous = renderedScreen
         val scrollOffset = screenScroll?.scrollY?.takeIf { previous == screen } ?: 0
         val oldPane = if (::pane.isInitialized) pane else null
@@ -538,10 +548,6 @@ internal class MainActivity : Activity() {
             isAppearanceLightNavigationBars = !dark()
         }
         if (screen != "web") {
-            floatingBrowserChrome = false
-            browserBackdrops = emptyList()
-            waitingForPagePaint = null
-            nextChromePlacement = null
             browser.hide()
         }
         when (screen) {
@@ -759,10 +765,10 @@ internal class MainActivity : Activity() {
     }
 
     private fun glassPanel(
-        content: View, radius: Int, source: View? = null, shared: BrowserBackdrop? = null, dock: Boolean = false
+        content: View, radius: Int, source: View? = null, dock: Boolean = false
     ): FrameLayout {
         val capture = if (privateMode || window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) null else source
-        val backdrop = GlassBackdrop(this, capture, colors, dark(), radius, source === root, shared.takeIf { capture != null }, dock)
+        val backdrop = GlassBackdrop(this, capture, colors, dark(), radius, source === root, dock)
         return object : FrameLayout(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -791,10 +797,13 @@ internal class MainActivity : Activity() {
         var motion: android.animation.ValueAnimator? = null, var position: Float? = null, var selection: Int = -1
     )
 
-    private fun dock(actions: List<DockAction>, source: View?, hasSelection: Boolean, shared: BrowserBackdrop? = null): Dock {
+    private fun dock(actions: List<DockAction>, source: View?, hasSelection: Boolean): Dock {
+        val web = screen == "web"
+        val size = if (web) 48 else UI.navigation
+        val edge = if (web) 8 else 16
         val container = line(true).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(16), dp(5), dp(16), dp(if (screen == "web") 5 else 10))
+            setPadding(dp(edge), dp(if (web) 6 else 4), dp(edge), dp(if (web) 2 else 10))
             clipChildren = false
             clipToPadding = false
         }
@@ -802,35 +811,35 @@ internal class MainActivity : Activity() {
         val indicator = if (hasSelection) View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 if (dark()) intArrayOf(0x28ffffff, 0x15ffffff) else intArrayOf(0x110f253a, 0x070f253a)).apply {
-                cornerRadius = dp(UI.navigation / 2).toFloat()
+                cornerRadius = dp(size / 2).toFloat()
             }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             visibility = View.INVISIBLE
         } else null
         if (indicator != null) cluster.addView(indicator,
-            FrameLayout.LayoutParams(dp(65), dp(UI.navigation - 6), Gravity.CENTER_VERTICAL or Gravity.LEFT))
+            FrameLayout.LayoutParams(dp(65), dp(size - 6), Gravity.CENTER_VERTICAL or Gravity.LEFT))
         val bar = line().apply { isBaselineAligned = false }
         actions.forEach { action ->
-            bar.addView(icon(action.icon, action.name, enabled = action.enabled, opticalSize = 28, run = action.run),
-                LinearLayout.LayoutParams(0, dp(UI.navigation), 1f))
+            bar.addView(icon(action.icon, action.name, enabled = action.enabled, opticalSize = if (web) 24 else 28, run = action.run),
+                LinearLayout.LayoutParams(0, dp(size), 1f))
         }
         if (indicator != null) bar.doOnLayout {
             val desired = (bar.getChildAt(0).width - dp(3)).coerceAtLeast(dp(32))
             if (indicator.layoutParams.width != desired) indicator.layoutParams = indicator.layoutParams.apply { width = desired }
         }
         cluster.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
-        val capsule = glassPanel(cluster, UI.navigation / 2, source, shared, dock = true)
-        val menu = glassPanel(icon("more", b("Menu", "Меню"), opticalSize = 28) { menu() }.apply {
-            minimumHeight = dp(UI.navigation)
-        }, UI.navigation / 2, source, shared, dock = true)
+        val capsule = glassPanel(cluster, size / 2, source, dock = true)
+        val menu = glassPanel(icon("more", b("Menu", "Меню"), opticalSize = if (web) 24 else 28) { menu() }.apply {
+            minimumHeight = dp(size)
+        }, size / 2, source, dock = true)
         val dock = line().apply {
             clipChildren = false
             clipToPadding = false
-            addView(capsule, LinearLayout.LayoutParams(0, dp(UI.navigation), 1f))
-            addView(menu, LinearLayout.LayoutParams(dp(UI.navigation), dp(UI.navigation)).apply { marginStart = dp(8) })
+            addView(capsule, LinearLayout.LayoutParams(0, dp(size), 1f))
+            addView(menu, LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginStart = dp(8) })
         }
-        val width = minOf(430, (resources.configuration.screenWidthDp - 32).coerceAtLeast(1))
-        container.addView(dock, LinearLayout.LayoutParams(dp(width), dp(UI.navigation)))
+        val width = minOf(430, (resources.configuration.screenWidthDp - edge * 2).coerceAtLeast(1))
+        container.addView(dock, LinearLayout.LayoutParams(dp(width), dp(size)))
         return Dock(container, bar, indicator, listOf(capsule.getChildAt(0) as GlassBackdrop, menu.getChildAt(0) as GlassBackdrop))
     }
 
@@ -1211,7 +1220,6 @@ internal class MainActivity : Activity() {
     private var welcomedAnimation = false
     private var welcomeStep = 0
     private var chromeHidden = false
-    private var browserBackdrops = emptyList<GlassBackdrop>()
     private var screenScroll: ScrollView? = null
     private var renderedScreen: String? = null
     internal val previews = TabPreviews()
@@ -1239,14 +1247,19 @@ internal class MainActivity : Activity() {
         if (browser.visible?.crashed == false) {
             val view = browser.view()
             (view.parent as? FrameLayout)?.removeView(view)
+            rail.setBackgroundColor(if (privateMode) androidx.core.graphics.ColorUtils.blendARGB(
+                colors.surface, colors.privateTint, .16f) else colors.surface)
+            pane.outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, outline: android.graphics.Outline) {
+                    val radius = dp(8)
+                    outline.setRoundRect(0, -radius, v.width, v.height, radius.toFloat())
+                }
+            }
+            pane.clipToOutline = !immersive
             pane.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
         controlsSnapshot = emptyList()
-        topChrome = null
         chromeHidden = false
-        floatingBrowserChrome = false
-        waitingForPagePaint = null
-        nextChromePlacement = null
         updateWeb()
     }
 
@@ -1259,118 +1272,35 @@ internal class MainActivity : Activity() {
         if (screen != "web" || isDestroyed) return
         val item = active?.let(::tab) ?: return
         val page = browser.visible ?: return
-        val viewport = page.session
-        val canFloat = !page.crashed && page.progress == 100 && page.failure == 0 &&
-            setting("autoHide", "true") == "true"
-        if (!canFloat) waitingForPagePaint = null
-        if (canFloat && waitingForPagePaint !== page) {
-            waitingForPagePaint = page
-            val addressAtRequest = item.url
-            viewport.post {
-                if (waitingForPagePaint !== page) return@post
-                if (!viewport.isAttachedToWindow) {
-                    waitingForPagePaint = null
-                    return@post
-                }
-                viewport.postVisualStateCallback(0, object : android.webkit.WebView.VisualStateCallback() {
-                    override fun onComplete(requestId: Long) {
-                        if (waitingForPagePaint !== page || page !== browser.visible || page.progress != 100) return
-                        if (tab(page.id)?.url != addressAtRequest) {
-                            waitingForPagePaint = null
-                            updateWeb()
-                            return
-                        }
-                        nextChromePlacement = viewport.height > 0 &&
-                            viewport.contentHeight * resources.displayMetrics.density > viewport.height + dp(112)
-                        updateWeb()
-                    }
-                })
-            }
-        }
-        val floating = nextChromePlacement ?: floatingBrowserChrome
-        if (!immersive) nextChromePlacement = null
-        val snapshot = listOf(page.back, page.forward, page.progress < 100, page.secure, privateMode, list(TAB).size, privates.size, floating)
+        val snapshot = listOf(page.back, page.forward, privateMode, list(TAB).size, privates.size)
         if (snapshot != controlsSnapshot && !immersive) {
             controlsSnapshot = snapshot
-            val viewportChanged = floating != floatingBrowserChrome
-            if (viewportChanged) {
-                floatingBrowserChrome = floating
-                if (!floating) chromeHidden = false
-                (chrome.parent as? android.view.ViewGroup)?.removeView(chrome)
-                if (floating) root.addView(chrome, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
-                else rail.addView(chrome, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            }
             chrome.removeAllViews()
-            topChrome?.let { rail.removeView(it) }
-            val wrap = line(true).apply { setPadding(dp(16), 0, dp(16), 0) }
-            val bar = line().apply {
-                setPadding(dp(3), dp(3), dp(3), dp(3))
-            }
-            val address = line().apply {
-                setPadding(dp(8), 0, dp(8), 0)
-                background = focusSurface(Color.TRANSPARENT, dp(24).toFloat(), colors.ink)
-            }
-            val statusIcon = Symbol(this, if (page.secure) "lock" else "site", if (privateMode) colors.privateTint else colors.muted)
-            statusIcon.contentDescription = if (page.secure) b("Secure connection", "Защищённое соединение") else b("Connection status", "Состояние соединения")
-            address.addView(statusIcon, LinearLayout.LayoutParams(dp(26), dp(40)))
-            if (privateMode) {
-                address.addView(label(b("Private", "Инкогнито"), 12f, colors.privateTint, true).apply {
-                    setPaddingRelative(dp(4), 0, dp(8), 0)
-                })
-            }
-            addressView = label("", 14f, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END; textDirection = View.TEXT_DIRECTION_LTR }
-            address.addView(addressView, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            address.setOnClickListener { addressSheet(tab(item.id)?.url.orEmpty()) }
-            bar.addView(address, LinearLayout.LayoutParams(0, dp(48), 1f))
-            bar.addView(icon(if (page.progress < 100) "stop" else "refresh", if (page.progress < 100) b("Stop", "Остановить") else b("Reload", "Обновить")) {
-                if (page.progress < 100) page.session.stopLoading()
-                else if (page.failure != 0) browser.retry(page, tab(item.id)?.url.orEmpty())
-                else page.session.reload()
-            }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            val backdropSource = pane.takeIf { floating }
-            val shared = backdropSource?.let { BrowserBackdrop(it, chrome, colors.bg) }
-            val browserDock = dock(listOf(
+            val amount = if (privateMode) privates.size else list(TAB).size
+            val controls = dock(listOf(
                 DockAction("back", b("Back", "Назад"), page.back) { page.session.goBack() },
                 DockAction("forward", b("Forward", "Вперёд"), page.forward) { page.session.goForward() },
+                DockAction("search", b("Search or edit address", "Поиск или изменение адреса")) {
+                    addressSheet(tab(page.id)?.url.orEmpty())
+                },
                 DockAction("new", b("New tab", "Новая вкладка")) { newTab() },
-                DockAction("tabs", b("Tabs", "Вкладки")) { go("tabs") }
-            ), backdropSource, false, shared)
-            updateDockCount(browserDock, 3)
-            progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                max = 100
-                progressTintList = android.content.res.ColorStateList.valueOf(colors.accent)
-            }
-            wrap.addView(progress, LinearLayout.LayoutParams(MATCH_PARENT, dp(3)))
-            val pinnedAddress = setting("address", "bottom") == "top"
-            if (pinnedAddress) wrap.setBackgroundColor(colors.surface)
-            chrome.setBackgroundColor(if (floating) Color.TRANSPARENT else colors.surface)
-            val addressPanel = glassPanel(bar, 25, backdropSource.takeUnless { pinnedAddress }, shared)
-            wrap.addView(addressPanel, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            browserBackdrops = browserDock.backdrops
-            if (pinnedAddress) {
-                topChrome = wrap
-                rail.addView(wrap, 0, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            } else {
-                topChrome = null
-                browserBackdrops = browserBackdrops + (addressPanel.getChildAt(0) as GlassBackdrop)
-                chrome.addView(wrap, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            }
-            chrome.addView(browserDock.frame, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            applyChromeVisibility()
-            if (floating && viewportChanged) {
-                viewport.doOnNextLayout {
-                    viewport.postVisualStateCallback(0, object : android.webkit.WebView.VisualStateCallback() {
-                        override fun onComplete(requestId: Long) {
-                            if (screen == "web" && browser.visible === page && !chromeHidden)
-                                browserBackdrops.forEach(GlassBackdrop::refresh)
-                        }
-                    })
-                }
-            }
+                DockAction("tabs", b("Tabs", "Вкладки") + " · $amount") { go("tabs") }
+            ), null, false)
+            updateDockCount(controls, 4)
+            controls.bar.getChildAt(2).setOnLongClickListener { pageInfo(page); true }
+            progress = LoadLine(this)
+            chrome.setBackgroundColor(if (privateMode) androidx.core.graphics.ColorUtils.blendARGB(
+                colors.surface, colors.privateTint, .16f) else colors.surface)
+            if (privateMode) controls.bar.getChildAt(2).contentDescription =
+                b("Private search or address", "Приватный поиск или адрес")
+            chrome.addView(progress, LinearLayout.LayoutParams(MATCH_PARENT, dp(2)).apply {
+                leftMargin = dp(8)
+                rightMargin = dp(8)
+            })
+            chrome.addView(controls.frame, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
-        addressView?.text = if (item.url.isEmpty()) b("Address", "Адрес") else displayAddress(item.url)
-        progress?.setProgress(page.progress, animate())
-        progress?.alpha = if (page.progress in 1..99) 1f else 0f
+        if (page.progress < 100 || page.failure != 0) revealControls()
+        progress?.update(page.progress, page.failure != 0)
         if (page.failure != 0 && errorView?.parent != pane) {
             val error = line(true).apply {
                 gravity = Gravity.CENTER
@@ -1379,18 +1309,44 @@ internal class MainActivity : Activity() {
             }
             val security = page.failure == SECURITY_ERROR
             val blocked = page.failure == SAFE_BROWSING_ERROR
-            heading(error, when {
+            val timeout = page.failure == TIMEOUT_ERROR
+            val symbol = if (security) "lock" else if (blocked) "shield" else "pageError"
+            error.addView(Symbol(this, symbol, colors.accent, opticalSize = 42),
+                LinearLayout.LayoutParams(dp(54), dp(54)))
+            spacer(error, 14)
+            val title = when {
                 security -> b("Connection isn’t secure", "Небезопасное соединение")
                 blocked -> b("Page blocked", "Страница заблокирована")
+                timeout -> b("Connection timed out", "Время ожидания истекло")
                 else -> b("Page unavailable", "Страница недоступна")
-            }, when {
+            }
+            val message = when {
                 security -> b("The site’s certificate could not be verified.", "Не удалось проверить сертификат сайта.")
-                blocked -> b("The browser engine blocked this page for your safety.", "Браузерный движок заблокировал эту страницу в целях безопасности.")
-                else -> b("Check your connection and try again.", "Проверьте соединение и попробуйте снова.")
+                blocked -> b("This page was blocked for your safety.", "Браузер заблокировал страницу для вашей безопасности.")
+                timeout -> b("The site took too long to respond. Try again later.", "Сайт не ответил вовремя. Попробуйте позже.")
+                else -> b("Check your connection or try again later.", "Проверьте подключение к интернету или попробуйте позже.")
+            }
+            error.addView(label(title, 22f, colors.ink, true).apply {
+                gravity = Gravity.CENTER
+                maxWidth = dp(360)
             })
-            error.addView(button(b("Try again", "Повторить"), true) { browser.retry(page, tab(item.id)?.url.orEmpty()) })
-            errorView = error
-            pane.addView(error, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            spacer(error, 8)
+            error.addView(label(message, 15f, colors.muted).apply {
+                gravity = Gravity.CENTER
+                maxWidth = dp(308)
+                setLineSpacing(dp(3).toFloat(), 1f)
+            })
+            spacer(error, 24)
+            error.addView(button(b("Try again", "Повторить"), true) {
+                tab(item.id)?.url?.let { browser.retry(page, it) }
+            }.apply { minWidth = dp(144) }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            val container = ScrollView(this).apply {
+                isFillViewport = true
+                setBackgroundColor(colors.bg)
+                addView(error, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            }
+            errorView = container
+            pane.addView(container, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         } else if (page.failure == 0) {
             errorView?.let { pane.removeView(it) }
             errorView = null
@@ -1399,52 +1355,62 @@ internal class MainActivity : Activity() {
 
     internal fun scrollChrome(show: Boolean) {
         if (immersive || setting("autoHide", "true") != "true" || addressOverlay != null || screen != "web") return
-        if (!floatingBrowserChrome) return
-        if (chromeHidden == !show) return
-        chromeHidden = !show
-        applyChromeVisibility()
+        if (show) revealControls()
+        else if (!chromeHidden && browser.visible?.progress == 100 &&
+            browser.visible?.session?.canScrollVertically(1) == true) moveControls(true)
     }
 
-    private fun applyChromeVisibility() {
+    private var controlMotion: android.animation.ValueAnimator? = null
+
+    private fun revealControls() {
+        if (chromeHidden) moveControls(false)
+    }
+
+    private fun moveControls(hide: Boolean) {
         val panel = chrome
-        panel.animate().cancel()
-        val hidden = chromeHidden
-        if (!animate()) {
-            panel.alpha = 1f
-            panel.translationY = 0f
-            panel.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
-            return
+        val params = panel.layoutParams as? LinearLayout.LayoutParams ?: return
+        controlMotion?.cancel()
+        chromeHidden = hide
+        val end = if (hide) -panel.height else 0
+        fun place(offset: Int) {
+            params.bottomMargin = offset
+            panel.requestLayout()
         }
-        if (hidden) {
-            panel.animate().alpha(0f).translationY(dp(14).toFloat())
-                .setDuration(UI.control).setInterpolator(UI.ease).withEndAction {
-                    if (chromeHidden) {
-                        panel.visibility = View.INVISIBLE
-                    }
-                }.start()
-            return
+        if (!animate() || end == params.bottomMargin) return place(end)
+        controlMotion = android.animation.ValueAnimator.ofInt(params.bottomMargin, end).apply {
+            duration = UI.control
+            interpolator = UI.ease
+            addUpdateListener { place(it.animatedValue as Int) }
+            start()
         }
-        if (panel.visibility == View.VISIBLE && panel.alpha == 1f && panel.translationY == 0f) return
-        panel.visibility = View.VISIBLE
-        panel.animate().alpha(1f).translationY(0f)
-            .setDuration(UI.control).setInterpolator(UI.ease).start()
+    }
+
+    private fun pageInfo(page: Page) {
+        val url = tab(page.id)?.url ?: return
+        val body = line(true)
+        informationSection(body, if (page.secure) b("HTTPS connection", "Соединение HTTPS")
+            else b("Unverified connection", "Соединение не подтверждено"), url)
+        row(body, b("Copy address", "Копировать адрес"), symbol = "copy") { sheet?.dismiss(); copy(url) }
+        row(body, b("Edit address", "Изменить адрес"), symbol = "search") { sheet?.dismiss(); addressSheet(url) }
+        showSheet(displayAddress(url), body)
     }
 
     internal fun fullScreen(page: Page) {
         if (page != browser.visible) return
         immersive = page.fullScreen
+        pane.clipToOutline = !immersive
         val bars = WindowInsetsCompat.Type.systemBars()
         val controller = WindowCompat.getInsetsController(window, root)
         if (immersive) {
-            topChrome?.visibility = View.GONE
+            controlMotion?.cancel()
             chrome.visibility = View.GONE
             page.custom?.let { root.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) }
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(bars)
         } else {
             controller.show(bars)
-            topChrome?.visibility = View.VISIBLE
             chrome.visibility = View.VISIBLE
+            moveControls(false)
             controlsSnapshot = emptyList()
             updateWeb()
         }
@@ -1460,9 +1426,10 @@ internal class MainActivity : Activity() {
             setPadding(dp(UI.gutter), dp(10), dp(UI.gutter), 0)
             isClickable = true
         }
+        if (screen == "web") revealControls()
         addressOverlay = overlay
         rail.visibility = View.INVISIBLE
-        if (screen in primaryScreens || floatingBrowserChrome) chrome.visibility = View.INVISIBLE
+        if (screen in primaryScreens) chrome.visibility = View.INVISIBLE
         root.addView(overlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         val entry = line()
 
@@ -1557,8 +1524,10 @@ internal class MainActivity : Activity() {
                         values.forEach { value ->
                             row(suggestions, value, symbol = "search") {
                                 val template = Address.engines[engine] ?: return@row
+                                if (addressOverlay !== overlay) return@row
+                                val target = Address.search(value, template) ?: return@row
                                 closeAddress()
-                                navigate(template.replace("{query}", Uri.encode(value)))
+                                navigate(target)
                             }
                         }
                     }
@@ -1640,10 +1609,11 @@ internal class MainActivity : Activity() {
         WindowCompat.getInsetsController(window, overlay).hide(WindowInsetsCompat.Type.ime())
         root.removeView(overlay)
         rail.visibility = View.VISIBLE
-        if (screen in primaryScreens || (floatingBrowserChrome && !chromeHidden)) chrome.visibility = View.VISIBLE
+        if (screen in primaryScreens) chrome.visibility = View.VISIBLE
     }
 
     private fun submitAddress(query: String) {
+        if (addressOverlay == null) return
         val resolved = Address.resolve(query, setting("engine", "Google"), setting("custom", ""))
         if (resolved == null) notice(b("Enter a valid web address or search", "Введите корректный адрес или поисковый запрос"))
         else {
@@ -1661,6 +1631,7 @@ internal class MainActivity : Activity() {
         put(item.copy(url = url, title = ""), privateMode)
         val live = browser.get(item.id)
         if (live == null) {
+            browser.replaceSleepingTarget(item.id)
             go("web")
             browser.visible?.lastRecorded = ""
         } else {
@@ -1681,6 +1652,17 @@ internal class MainActivity : Activity() {
         val item = active?.let(::tab)
         val actions = mutableListOf<Triple<String, String, () -> Unit>>()
         if (screen == "web" && page != null && item != null) {
+            actions += Triple(if (page.secure) "lock" else "site", displayAddress(item.url)) { pageInfo(page) }
+            if (page.progress < 100) actions += Triple("stop", b("Stop", "Остановить")) {
+                page.session.stopLoading()
+                page.progress = 100
+                progress?.update(0, true)
+                pageChanged(page)
+            }
+            else actions += Triple("refresh", b("Reload", "Обновить")) {
+                if (page.failure != 0) browser.retry(page, item.url) else page.session.reload()
+            }
+            actions += Triple("cookie", b("Content blocking", "Блокировка контента")) { blockingOptions(page) }
             actions += Triple("search", b("Find on page", "Найти на странице")) { findPage(page) }
             actions += Triple("copy", b("Copy address", "Копировать адрес")) { copy(item.url) }
             actions += Triple("share", b("Share link", "Поделиться ссылкой")) { shareText(item.url) }
@@ -2108,8 +2090,7 @@ internal class MainActivity : Activity() {
         root.addView(banner, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
             marginStart = dp(16)
             marginEnd = dp(16)
-            bottomMargin = dp(16 + if (screen in primaryScreens || screen == "web") UI.navigation + 12 +
-                (if (screen == "web" && setting("address", "bottom") == "bottom") 60 else 0) else 0)
+            bottomMargin = dp(16 + if (screen in primaryScreens || screen == "web") UI.navigation + 12 else 0)
         })
         noticeView = banner
         banner.postDelayed(clearNotice, if (action == null) 4800 else 7800)

@@ -37,11 +37,20 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal const val SECURITY_ERROR = 1
 internal const val SAFE_BROWSING_ERROR = 2
 internal const val PAGE_ERROR = 3
+internal const val TIMEOUT_ERROR = 4
 
 internal class Page(val id: String, val private: Boolean, var session: WebView) {
+    @Volatile var site = ""
+    @Volatile var sourceUrl = ""
+    @Volatile var pausedSite: String? = null
+    var inactiveSince = 0L
+    var protected = false
+    var restoreScroll = 0
     var back = false
     var forward = false
     var progress = 100
+    var documentId = 0L
+    var styledDocument = -1L
     var failure = 0
     var fullScreen = false
     var committedUrl: String? = null
@@ -71,6 +80,37 @@ internal class Browser(private val host: MainActivity) {
     var visible: Page? = null
         private set
 
+    @Volatile var blocking = Blocking(false, false, false, emptySet())
+        private set
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val sleep = Runnable { scheduleSleep() }
+    private val positions = mutableMapOf<String, Int>()
+
+    fun configure() {
+        Filters.start(host.applicationContext)
+        blocking = Blocking(host.setting("blockAds", "true") == "true",
+            host.setting("blockTrackers", "false") == "true",
+            host.setting("hideBanners", "false") == "true",
+            host.setting("filterExceptions", "").split(' ').mapNotNull(::siteName).toSet())
+        scheduleSleep()
+    }
+
+    private fun scheduleSleep() {
+        handler.removeCallbacks(sleep)
+        val mode = host.setting("sleepTabs", "auto")
+        if (mode == "never") return
+        val delay = (mode.toLongOrNull() ?: 5L) * 60_000L
+        val now = android.os.SystemClock.elapsedRealtime()
+        var next = Long.MAX_VALUE
+        for (page in live.values.toList()) {
+            if (page === visible || page.inactiveSince == 0L || page.protected || page.crashed ||
+                page.fullScreen || upload?.first === page || page.progress < 100) continue
+            val remaining = page.inactiveSince + delay - now
+            if (remaining <= 0) unload(page) else next = minOf(next, remaining)
+        }
+        if (next != Long.MAX_VALUE) handler.postDelayed(sleep, next)
+    }
+
     fun privateAvailable(): Boolean = runCatching {
         val supported = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
             WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
@@ -94,6 +134,11 @@ internal class Browser(private val host: MainActivity) {
     fun view(): WebView = checkNotNull(visible).session
     fun get(id: String) = live[id]
 
+    fun replaceSleepingTarget(id: String) {
+        positions.remove(id)
+        states.remove(id)
+    }
+
     fun select(item: Entry, private: Boolean): Boolean {
         if (visible?.id == item.id) return true
         val existing = live[item.id]
@@ -101,12 +146,15 @@ internal class Browser(private val host: MainActivity) {
         hide()
         live[item.id] = page
         visible = page
+        page.inactiveSince = 0
         if (!page.crashed && foreground) page.session.onResume()
         if (existing == null) {
+            page.restoreScroll = positions.remove(item.id) ?: 0
             val restored = states.remove(item.id)?.let { page.session.restoreState(it) } != null
             if (!restored && item.url.isNotEmpty()) page.session.loadUrl(item.url)
         }
         trim(liveLimit)
+        scheduleSleep()
         return true
     }
 
@@ -115,7 +163,24 @@ internal class Browser(private val host: MainActivity) {
         exitFullScreen(page)
         cancelUpload(page)
         visible = null
-        if (!page.crashed) page.session.onPause()
+        page.inactiveSince = android.os.SystemClock.elapsedRealtime()
+        if (!page.crashed) {
+            page.protected = true
+            val stamp = page.inactiveSince
+            page.session.evaluateJavascript("""
+                (() => !!document.querySelector('[contenteditable=true],input[type=file]') ||
+                  Array.from(document.querySelectorAll('input,textarea,select')).some(e =>
+                    e.type !== 'hidden' && (e.tagName === 'SELECT' ? Array.from(e.options).some(o => o.selected !== o.defaultSelected) :
+                    e.value !== e.defaultValue || e.checked !== e.defaultChecked)) ||
+                  Array.from(document.querySelectorAll('audio,video')).some(e => !e.paused && !e.ended))()
+            """.trimIndent()) { result ->
+                if (page.inactiveSince == stamp && live.values.contains(page)) {
+                    page.protected = result != "false"
+                    scheduleSleep()
+                }
+            }
+            page.session.onPause()
+        }
     }
 
     fun setForeground(active: Boolean) {
@@ -124,21 +189,30 @@ internal class Browser(private val host: MainActivity) {
         visible?.takeUnless { it.crashed }?.session?.let { session ->
             if (active) session.onResume() else session.onPause()
         }
-        if (!active) trim(1)
+        if (active) scheduleSleep() else if (host.setting("sleepTabs", "auto") == "auto" && visible != null) trim(1)
     }
 
     fun trim(keep: Int) {
         while (live.size > keep) {
             val page = live.values.firstOrNull { it != visible } ?: return
-            if (!page.crashed && !page.private) {
+            unload(page)
+        }
+    }
+
+    private fun unload(page: Page) {
+        if (!page.crashed) {
+            positions[page.id] = page.session.scrollY
+            if (!page.private) {
                 val state = Bundle()
-                if (page.session.saveState(state) != null && stateSize(state) in 1..262_144) {
-                    states[page.id] = state
-                    while (states.size > 8) states.remove(states.keys.first())
+                runCatching {
+                    if (page.session.saveState(state) != null && stateSize(state) in 1..262_144) {
+                        states[page.id] = state
+                        while (states.size > 8) states.remove(states.keys.first())
+                    }
                 }
             }
-            closeView(page)
         }
+        closeView(page)
     }
 
     private fun stateSize(state: Bundle): Int {
@@ -157,6 +231,7 @@ internal class Browser(private val host: MainActivity) {
             if (visible == page) hide()
             closeView(page)
         }
+        positions.remove(id)
         states.remove(id)
     }
 
@@ -189,6 +264,8 @@ internal class Browser(private val host: MainActivity) {
     fun dispose() {
         hide()
         live.values.toList().forEach(::closeView)
+        handler.removeCallbacks(sleep)
+        positions.clear()
         states.clear()
         endPrivateSession()
     }
@@ -236,17 +313,24 @@ internal class Browser(private val host: MainActivity) {
     private fun create(id: String, private: Boolean): Page {
         val supportsPrivate = privateAvailable()
         check(!private || supportsPrivate)
-        val view = WebView(host)
+        WebView.setWebContentsDebuggingEnabled(false)
+        val view = PullWebView(host)
         try {
             if (private) {
                 val name = privateName ?: (privatePrefix + UUID.randomUUID()).also { privateName = it }
                 WebViewCompat.setProfile(view, name)
             }
             val page = Page(id, private, view)
+            view.canRefresh = { visible === page && !page.fullScreen && !page.crashed && page.failure == 0 && page.progress == 100 }
             view.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 allowFileAccess = false
+                @Suppress("DEPRECATION")
+                run {
+                    allowFileAccessFromFileURLs = false
+                    allowUniversalAccessFromFileURLs = false
+                }
                 allowContentAccess = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 safeBrowsingEnabled = true
@@ -326,6 +410,16 @@ internal class Browser(private val host: MainActivity) {
     }
 
     private fun navigation(page: Page) = object : WebViewClient() {
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
+            if (request.isForMainFrame || request.url.scheme !in listOf("https", "http")) return null
+            val config = blocking
+            val source = page.sourceUrl
+            val site = Uri.parse(source).host?.lowercase()?.trimEnd('.') ?: return null
+            if (!config.active(site, page.pausedSite) || !config.blocks(source, request)) return null
+            return android.webkit.WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
+                mapOf("Cache-Control" to "no-store"), java.io.ByteArrayInputStream(ByteArray(0)))
+        }
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (Address.web(request.url.toString()) != null || request.url.toString() == "about:blank") return false
             if (visible == page && request.isForMainFrame && request.hasGesture() && !request.isRedirect &&
@@ -334,19 +428,27 @@ internal class Browser(private val host: MainActivity) {
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            cancelUpload(page)
+            page.sourceUrl = Address.web(url).orEmpty()
+            page.site = Uri.parse(url).host?.lowercase()?.trimEnd('.').orEmpty()
+            if (page.pausedSite != page.site) page.pausedSite = null
             page.committedUrl = null
+            page.documentId++
             page.failure = 0
             page.progress = 1
             sync(page, url)
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+            if (view.url == url && origin(url) == origin(page.sourceUrl)) page.sourceUrl = url
             sync(page, url)
             if (!page.private && !isReload && page.progress == 100 && page.failure == 0 && Address.web(url) != null) host.record(page)
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
-            if (view.url == url && !page.crashed) page.committedUrl = url
+            if (view.url != url || page.crashed) return
+            page.committedUrl = url
+            if (page.failure == 0 && Address.web(url) != null) blocking.applyCosmetics(page, page.site)
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -354,6 +456,12 @@ internal class Browser(private val host: MainActivity) {
             page.progress = 100
             sync(page, url)
             if (page.failure == 0 && Address.web(url) != null) {
+                blocking.applyCosmetics(page, page.site)
+                if (page.restoreScroll > 0) {
+                    view.scrollTo(0, page.restoreScroll)
+                    page.restoreScroll = 0
+                }
+                if (page !== visible) handler.post(sleep)
                 host.title(page, view.title.orEmpty())
                 if (!page.private) {
                     host.record(page)
@@ -363,7 +471,7 @@ internal class Browser(private val host: MainActivity) {
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) fail(page, PAGE_ERROR)
+            if (request.isForMainFrame) fail(page, if (error.errorCode == WebViewClient.ERROR_TIMEOUT) TIMEOUT_ERROR else PAGE_ERROR)
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
@@ -396,6 +504,8 @@ internal class Browser(private val host: MainActivity) {
                 return
             }
             val form = host.line(true)
+            val document = page.documentId
+            val challengeOrigin = origin(address.toString())
             val user = host.field(host.b("Username", "Имя пользователя"))
             val secret = host.field(host.b("Password", "Пароль"), secret = true)
             form.addView(user)
@@ -407,7 +517,7 @@ internal class Browser(private val host: MainActivity) {
                 answered = true
                 val password = secret.text.toString()
                 secret.text.clear()
-                if (visible == page && !page.crashed) handler.proceed(user.text.toString(), password)
+                if (page.documentId == document && challengeOrigin != null && sameSecureOrigin(page, challengeOrigin)) handler.proceed(user.text.toString(), password)
                 else handler.cancel()
                 host.sheet?.dismiss()
             })
@@ -454,9 +564,11 @@ internal class Browser(private val host: MainActivity) {
                 return true
             }
             upload?.second?.onReceiveValue(null)
+            val document = page.documentId
             val pending = page to callback
             upload = pending
-            val types = params.acceptTypes.map { it.trim() }.filter { '/' in it }.distinct()
+            val types = params.acceptTypes.take(32).map { it.trim() }
+                .filter { it.length <= 128 && it.matches(Regex("[A-Za-z0-9.+*_-]+/[A-Za-z0-9.+*_-]+")) }.distinct()
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(types.singleOrNull() ?: "*/*")
                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
@@ -475,7 +587,7 @@ internal class Browser(private val host: MainActivity) {
                         host.checkUriPermission(it, android.os.Process.myPid(), android.os.Process.myUid(),
                             Intent.FLAG_GRANT_READ_URI_PERMISSION) == android.content.pm.PackageManager.PERMISSION_GRANTED
                 }
-                callback.onReceiveValue(if (visible == page && !page.crashed && allowed) files.toTypedArray() else null)
+                callback.onReceiveValue(if (visible == page && !page.crashed && page.documentId == document && allowed) files.toTypedArray() else null)
             }
             return true
         }
@@ -485,25 +597,32 @@ internal class Browser(private val host: MainActivity) {
                 PermissionRequest.RESOURCE_VIDEO_CAPTURE to Manifest.permission.CAMERA,
                 PermissionRequest.RESOURCE_AUDIO_CAPTURE to Manifest.permission.RECORD_AUDIO
             )
+            val document = page.documentId
             val androidPermissions = request.resources.mapNotNull(mapping::get)
             if (!sameSecureOrigin(page, request.origin.toString()) || androidPermissions.size != request.resources.size) {
                 request.deny()
                 return
             }
-            host.sitePermission(request.origin.toString(), host.b("Camera and microphone access", "Доступ к камере и микрофону")) { allowed ->
-                if (!allowed || !sameSecureOrigin(page, request.origin.toString())) request.deny()
+            val label = when (androidPermissions.singleOrNull()) {
+                Manifest.permission.CAMERA -> host.b("Camera access", "Доступ к камере")
+                Manifest.permission.RECORD_AUDIO -> host.b("Microphone access", "Доступ к микрофону")
+                else -> host.b("Camera and microphone access", "Доступ к камере и микрофону")
+            }
+            host.sitePermission(request.origin.toString(), label) { allowed ->
+                if (!allowed || page.documentId != document || !sameSecureOrigin(page, request.origin.toString())) request.deny()
                 else host.androidPermissions(androidPermissions) {
-                    if (it && sameSecureOrigin(page, request.origin.toString())) request.grant(request.resources) else request.deny()
+                    if (it && page.documentId == document && sameSecureOrigin(page, request.origin.toString())) request.grant(request.resources) else request.deny()
                 }
             }
         }
 
         override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+            val document = page.documentId
             if (!sameSecureOrigin(page, origin)) { callback.invoke(origin, false, false); return }
             host.sitePermission(origin, host.b("Location", "Местоположение")) { allowed ->
-                if (!allowed || !sameSecureOrigin(page, origin)) callback.invoke(origin, false, false)
+                if (!allowed || page.documentId != document || !sameSecureOrigin(page, origin)) callback.invoke(origin, false, false)
                 else host.androidPermissions(listOf(Manifest.permission.ACCESS_COARSE_LOCATION)) {
-                    callback.invoke(origin, it && sameSecureOrigin(page, origin), false)
+                    callback.invoke(origin, it && page.documentId == document && sameSecureOrigin(page, origin), false)
                 }
             }
         }

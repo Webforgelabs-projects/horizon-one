@@ -9,3 +9,19 @@ Ordinary tabs and metadata are held in app-local SQLite storage. Persistent sign
 On providers that support the needed APIs, private browsing uses a distinct site-data profile. Private URLs and titles stay out of the ordinary database, bookmarks and backups. The app blocks screen capture and Android task previews while the private interface is visible. The provider may use disk while the session is open. WebView clears the private profile's site data after the last private tab closes, with cleanup of obsolete profile directories retried in a fresh process when necessary. An abrupt termination can defer cleanup. A new private session always uses a different profile name. Providers that cannot isolate and clear site data do not offer private browsing. You can end a session from the browser or from its Android notification when notifications are allowed. The notification contains no browsing details. Private browsing does not conceal activity from visited sites, network operators or search providers.
 
 Downloads and explicitly shared items can persist outside the browser. Normal downloads store their transfer history locally. Backups are written through the Android document picker. WebView cookies, site storage, passwords, private tabs and engine caches are excluded. Android's app backup is disabled.
+
+## Content blocking
+
+Ad blocking is on by default. The browser checks HTTP and HTTPS subresource URLs locally against supported EasyList and AdGuard Mobile Ads rules using Brave’s adblock-rust. EasyPrivacy and third-party HaGeZi Light tracking protection is optional. The main document is never blocked. The browser compares the top-level site and the resource host using the engine’s embedded domain resolver. Resource types are inferred from available request headers and path extensions. WebView may not expose redirected or service worker requests. Some ads, including video ads, may still appear.
+
+Manual filter updates contact easylist.to, filters.adtidy.org, raw.githubusercontent.com and secure.fanboy.co.nz over HTTPS without sending the pages you visit. If an update fails validation, the previous index stays in use. Rules are shared across tabs. The index does not store request URLs.
+
+Built-in code checks supported ad containers and optional EasyList Cookie notices on the page, including elements added later. The browser restricts ad selectors to a subset of CSS and accepts only simple notice classes and IDs. The browser does not run scripts from filter lists. Hiding notices does not accept or reject cookies. Modal prompts and unrecognized banners may remain visible.
+
+Pull to refresh checks the gesture target locally on release to avoid reloading over nested scrolling areas and interactive controls. Turn it off in Settings if it interferes with a site.
+
+A pause applies to the current live page until you leave the host or the page is unloaded. Persistent exceptions are exact hostnames stored on this device. Private pages cannot add them. Exceptions are excluded from exported backups.
+
+## Sleeping pages
+
+Automatic mode schedules eligible inactive pages for unloading after five minutes. Horizon One checks for media and form edits before scheduled sleep. These checks cannot detect every web app state. In-memory navigation snapshots for up to eight ordinary tabs are limited to 256 KiB each. Android may reclaim pages sooner. Save work before leaving a page.

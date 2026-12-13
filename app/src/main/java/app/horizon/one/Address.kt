@@ -70,6 +70,11 @@ internal object Address {
         direct(input)?.let { return it }
         if (explicitScheme.containsMatchIn(input) && !hostWithPort.matches(input)) return null
         val template = if (engine == "custom" && template(custom)) custom else engines[engine] ?: engines.getValue("Google")
+        return search(input, template)
+    }
+
+    fun search(input: String, template: String): String? {
+        if (input.isBlank() || input.any(Char::isISOControl)) return null
         return web(template.replace("{query}", URLEncoder.encode(input, StandardCharsets.UTF_8.name())))
     }
 }

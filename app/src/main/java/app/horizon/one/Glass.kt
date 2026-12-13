@@ -7,84 +7,17 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
 import android.os.SystemClock
-import android.os.Trace
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.annotation.RequiresApi
 import kotlin.math.ceil
 import kotlin.math.min
-
-/** One low-resolution capture for the adjacent browser controls in a draw traversal. */
-internal class BrowserBackdrop(private val source: View, private val strip: View, private val background: Int) {
-    private var lastSoftwareDraw = -150L
-    private val stripPosition = IntArray(2)
-    private val sourcePosition = IntArray(2)
-    private val crop = Rect()
-    private val destination = Rect()
-    private val filter = Paint(Paint.FILTER_BITMAP_FLAG)
-    private var sample: Bitmap? = null
-    private var captureCanvas: Canvas? = null
-    private var frame = Long.MIN_VALUE
-    private var capturedX = 0
-    private var capturedY = 0
-
-    fun copyTo(target: Canvas, position: IntArray, width: Int, height: Int, w: Int, h: Int): Boolean {
-        if (strip.width <= 0 || strip.height <= 0 || !strip.isShown) return false
-        strip.getLocationOnScreen(stripPosition)
-        val left = position[0] - stripPosition[0]
-        val top = position[1] - stripPosition[1]
-        // Panels translate over a fixed viewport. Sample the resting position while they move.
-        stripPosition[1] -= kotlin.math.round(strip.translationY).toInt()
-        if (left < 0 || top < 0 || left + width > strip.width || top + height > strip.height) return false
-        val now = SystemClock.uptimeMillis()
-        val scale = min(.25f / strip.resources.displayMetrics.density, 160f / strip.width)
-        val sw = ceil(strip.width * scale).toInt().coerceAtLeast(1)
-        val sh = ceil(strip.height * scale).toInt().coerceAtLeast(1)
-        if (sample?.width != sw || sample?.height != sh) {
-            sample = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
-            captureCanvas = Canvas(requireNotNull(sample))
-            frame = Long.MIN_VALUE
-        }
-        val bitmap = requireNotNull(sample)
-        if (frame == Long.MIN_VALUE || capturedX != stripPosition[0] || capturedY != stripPosition[1] ||
-            (frame != strip.drawingTime && now - lastSoftwareDraw >= 92)) {
-            val canvas = requireNotNull(captureCanvas)
-            bitmap.eraseColor(background)
-            source.getLocationOnScreen(sourcePosition)
-            canvas.save()
-            Trace.beginSection("Horizon WebView backdrop")
-            try {
-                canvas.scale(sw.toFloat() / strip.width, sh.toFloat() / strip.height)
-                canvas.translate((sourcePosition[0] - stripPosition[0]).toFloat(), (sourcePosition[1] - stripPosition[1]).toFloat())
-                source.draw(canvas)
-                frame = strip.drawingTime
-                lastSoftwareDraw = SystemClock.uptimeMillis()
-                capturedX = stripPosition[0]
-                capturedY = stripPosition[1]
-            } finally {
-                Trace.endSection()
-                canvas.restore()
-            }
-        }
-        copyRegion(bitmap, target, left, top, width, height, w, h)
-        return true
-    }
-
-    private fun copyRegion(bitmap: Bitmap, target: Canvas, left: Int, top: Int, width: Int, height: Int, w: Int, h: Int) {
-        crop.set(left * bitmap.width / strip.width, top * bitmap.height / strip.height,
-            ceil((left + width).toFloat() * bitmap.width / strip.width).toInt(),
-            ceil((top + height).toFloat() * bitmap.height / strip.height).toInt())
-        destination.set(0, 0, w, h)
-        target.drawBitmap(bitmap, crop, destination, filter)
-    }
-}
 
 internal class GlassBackdrop(
     context: Context,
@@ -93,7 +26,6 @@ internal class GlassBackdrop(
     private val dark: Boolean,
     cornerDp: Int,
     private val frozen: Boolean = false,
-    private val shared: BrowserBackdrop? = null,
     private val dock: Boolean = false
 ) : View(context) {
     private val density = resources.displayMetrics.density
@@ -117,7 +49,7 @@ internal class GlassBackdrop(
         refreshQueued = false
         if (isShown && dirty) invalidate()
     }
-    private val scrollListener = ViewTreeObserver.OnScrollChangedListener { if (shared == null) refresh() }
+    private val scrollListener = ViewTreeObserver.OnScrollChangedListener { refresh() }
     private val hardware = lazy { if (Build.VERSION.SDK_INT >= 31) HardwareBlur(11f * density) else null }
     private var dirty = true
     init {
@@ -230,11 +162,9 @@ internal class GlassBackdrop(
         bitmap.eraseColor(palette.bg)
         target.save()
         try {
-            if (shared?.copyTo(target, position, width, height, w, h) != true) {
-                target.scale(w.toFloat() / width, h.toFloat() / height)
-                target.translate((sourcePosition[0] - position[0]).toFloat(), (sourcePosition[1] - position[1]).toFloat())
-                behind.draw(target)
-            }
+            target.scale(w.toFloat() / width, h.toFloat() / height)
+            target.translate((sourcePosition[0] - position[0]).toFloat(), (sourcePosition[1] - position[1]).toFloat())
+            behind.draw(target)
         } catch (_: RuntimeException) {
             bitmap.eraseColor(palette.bg)
         } finally {

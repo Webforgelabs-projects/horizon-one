@@ -10,8 +10,8 @@ android {
         applicationId = "app.horizon.one"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2.1"
+        versionCode = 7
+        versionName = "1.2.2"
     }
     buildTypes {
         release { isMinifyEnabled = false }
@@ -21,6 +21,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     packaging {
+        jniLibs.useLegacyPackaging = true
         resources.excludes += setOf("META-INF/DEPENDENCIES")
     }
 }
@@ -30,4 +31,14 @@ dependencies {
     implementation("androidx.core:core:1.19.1")
     implementation("org.jsoup:jsoup:1.24.1")
     testImplementation("junit:junit:4.13.2")
+}
+
+tasks.named("preBuild") {
+    doFirst {
+        for (abi in listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")) {
+            check(file("src/main/jniLibs/$abi/libadblock_ffi.so").isFile) {
+                "Missing $abi filter library. Run ./native/build.sh before building the APK."
+            }
+        }
+    }
 }

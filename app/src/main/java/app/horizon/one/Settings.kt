@@ -80,7 +80,9 @@ internal fun MainActivity.preferenceBadge(symbol: String): android.view.View {
         "theme", "motion", "desktop" -> 0xff795dd0.toInt()
         "search", "address", "archive", "restore" -> 0xff347bdb.toInt()
         "tabs", "scroll" -> 0xff586bd3.toInt()
-        "popup", "cookie", "shield", "lock" -> 0xff168b99.toInt()
+        "cookie" -> 0xffbd7445.toInt()
+        "shield" -> 0xff426ed1.toInt()
+        "popup", "lock" -> 0xff168b99.toInt()
         "download" -> 0xffd47937.toInt()
         "trash" -> 0xffd34f69.toInt()
         "language", "history" -> 0xff5478aa.toInt()
@@ -179,19 +181,28 @@ internal fun MainActivity.settings() {
     updateSuggestionSetting?.invoke()
     preference(parent, b("Default browser", "Браузер по умолчанию"), symbol = "site") { browserRole() }
 
+    preference(parent, b("Content blocking", "Блокировка контента"), symbol = "shield") { blockingOptions() }
+
     section(b("Appearance", "Оформление"))
     preference(parent, b("Theme", "Тема"), themeName(), "theme") { themeOptions() }
     settingToggle(b("Animations", "Анимации"), "animations", true, "motion")
     section(b("Tabs and navigation", "Вкладки и навигация"))
-    val top = setting("address", "bottom") == "top"
-    preference(parent, b("Address bar", "Адресная строка"), if (top) b("Top", "Сверху") else b("Bottom", "Снизу"), "address", key = "address") {
-        choices(b("Address bar", "Адресная строка"), listOf(
-            "top" to b("Top", "Сверху"), "bottom" to b("Bottom", "Снизу")
-        ), setting("address", "bottom"), { preferenceBadge("address") }) { value ->
-            change("address", value)
-            setSettingValue("address", if (value == "top") b("Top", "Сверху") else b("Bottom", "Снизу"))
+    val sleepLabel = b("Sleep tabs", "Выгрузка вкладок")
+    val modes = listOf("auto" to b("Automatic", "Автоматически"),
+        "10" to b("10 minutes", "10 минут"), "30" to b("30 minutes", "30 минут"),
+        "60" to b("1 hour", "1 час"), "never" to b("Never", "Никогда"))
+    preference(parent, sleepLabel, modes.toMap()[setting("sleepTabs", "auto")].orEmpty(), "history", key = "sleepTabs") {
+        choices(sleepLabel, modes, setting("sleepTabs", "auto"), { preferenceBadge("history") }) { value ->
+            change("sleepTabs", value)
+            browser.configure()
+            setSettingValue("sleepTabs", modes.toMap().getValue(value))
         }
     }
+    addText(parent, b("Automatic sleeps idle tabs after 5 minutes. Up to two pages stay in memory, even with Never.",
+        "Автоматически — через 5 минут простоя. В памяти остаётся до двух страниц даже в режиме «Никогда»."), 13f, muted = true).apply {
+        setPaddingRelative(dp(12), dp(6), dp(12), dp(12))
+    }
+    settingToggle(b("Pull to refresh", "Потяните для обновления"), "pullRefresh", true, "refresh")
     settingToggle(b("Hide controls when scrolling", "Скрывать панель при прокрутке"), "autoHide", true, "scroll")
 
     preference(parent, b("Tab limit", "Лимит вкладок"), tabLimit().toString(), "tabs", key = "tabLimit") {
@@ -348,7 +359,7 @@ internal fun MainActivity.about() {
     }
     val notices = b("Third-party licenses", "Лицензии компонентов")
     preference(legal, notices, symbol = "code") {
-        license(notices, "THIRD-PARTY-NOTICES.md", "APACHE-2.0.txt", "JSOUP-MIT.txt")
+        license(notices, "THIRD-PARTY-NOTICES.md", "APACHE-2.0.txt", "JSOUP-MIT.txt", "CC-BY-SA-3.0.txt", "CC-BY-3.0.txt", "MPL-2.0.txt", "GPL-3.0.txt", "RUST-LICENSES.txt")
     }
 }
 
@@ -488,4 +499,146 @@ private fun MainActivity.restoreFile(uri: Uri, password: CharArray) {
             }
         ))
     }
+}
+
+internal fun MainActivity.blockingOptions(page: Page? = null) {
+    val box = line(true)
+    val site = page?.site.orEmpty()
+    val config = browser.blocking
+    var refreshStatus: () -> Unit = {}
+    fun toggle(name: String, glyph: String, state: Boolean, apply: (Boolean) -> Unit) {
+        val strip = preferenceRow(name, glyph)
+        val control = SettingSwitch(this, colors, dark(), ::animate).apply {
+            contentDescription = name
+            isChecked = state
+            setOnCheckedChangeListener { _, enabled -> apply(enabled) }
+        }
+        strip.addView(control)
+        strip.setOnClickListener { control.performClick() }
+        addPreference(box, strip)
+    }
+    fun save(key: String, enabled: Boolean) {
+        change(key, enabled.toString())
+        browser.configure()
+        refreshStatus()
+    }
+    fun except(sites: Set<String>) {
+        change("filterExceptions", sites.joinToString(" "))
+        browser.configure()
+    }
+    if (page != null && site.isNotBlank()) {
+        val excluded = site in config.excluded
+        val paused = page.pausedSite == site
+        fun state() = when {
+            excluded -> b("Site excluded", "Сайт в исключениях")
+            paused -> b("Paused in this tab", "Приостановлено в этой вкладке")
+            browser.blocking.run { !ads && !trackers && !banners } -> b("All filters off", "Все фильтры выключены")
+            Filters.rules == null -> b("Filters unavailable", "Фильтры недоступны")
+            else -> b("Filtering active", "Фильтрация включена")
+        }
+        addText(box, site, 15f, bold = true)
+        val status = addText(box, state(), 14f, muted = true)
+        refreshStatus = { status.text = state() }
+        if (!excluded) row(box, if (paused) b("Resume filtering", "Возобновить фильтрацию")
+            else b("Pause until leaving this site", "Приостановить до ухода с сайта"), symbol = "shield") {
+            page.pausedSite = if (paused) null else site
+            sheet?.dismiss()
+            if (page === browser.visible && !page.crashed) page.session.reload()
+        }
+        if (!page.private) row(box, if (excluded) b("Remove exception", "Убрать исключение")
+            else b("Always exclude this site", "Всегда исключать этот сайт"), symbol = "site") {
+            except(if (excluded) config.excluded - site else config.excluded + site)
+            page.pausedSite = null
+            sheet?.dismiss()
+            if (page === browser.visible && !page.crashed) page.session.reload()
+        }
+        spacer(box, 12)
+    }
+    addText(box, b("Protection", "Защита"), 14f, muted = true, bold = true)
+    toggle(b("Block ads", "Блокировать рекламу"), "shield", config.ads) { save("blockAds", it) }
+    toggle(b("Block trackers", "Блокировать трекеры"), "lock", config.trackers) { save("blockTrackers", it) }
+    toggle(b("Hide cookie notices", "Скрывать баннеры cookie"), "cookie", config.banners) { save("hideBanners", it) }
+    spacer(box, 8)
+    addText(box, b("Hiding a notice never gives consent.", "Скрытие баннера не означает согласия."), 13f, muted = true)
+    spacer(box, 18)
+    addText(box, b("Manage", "Управление"), 14f, muted = true, bold = true)
+    if (page?.private != true) {
+        val n = config.excluded.size
+        val count = when {
+            n == 0 -> b("No exceptions", "Нет исключений")
+            n % 10 == 1 && n % 100 != 11 -> b(if (n == 1) "1 site" else "$n sites", "$n сайт")
+            n % 10 in 2..4 && n % 100 !in 12..14 -> b("$n sites", "$n сайта")
+            else -> b("$n sites", "$n сайтов")
+        }
+        fun exceptions() {
+            val list = line(true)
+            val domains = browser.blocking.excluded
+            row(list, b("Add a site", "Добавить сайт"), b("Exact host only", "Только указанный домен"), "new") {
+                input(b("Add a site", "Добавить сайт"), "example.org", "") { raw ->
+                    val domain = siteName(raw)
+                    when {
+                        domain == null || '.' !in domain -> notice(b("Enter a valid domain", "Введите корректный домен"))
+                        domain in domains -> notice(b("Site already listed", "Сайт уже в списке"))
+                        else -> {
+                            except(domains + domain)
+                            exceptions()
+                        }
+                    }
+                }
+            }
+            if (domains.isEmpty()) empty(list, b("No exceptions", "Нет исключений"),
+                b("Filters apply to all sites.", "Фильтры действуют на всех сайтах."), "shield")
+            domains.sorted().forEach { domain ->
+                row(list, domain, b("Remove exception", "Убрать исключение"), "close") {
+                    except(domains - domain)
+                    exceptions()
+                }
+            }
+            showSheet(b("Site exceptions", "Исключения для сайтов"), list)
+        }
+        row(box, b("Site exceptions", "Исключения для сайтов"), count, "site") { exceptions() }
+    }
+    val data = Filters.rules
+    val description = when {
+        Filters.updating.get() -> b("Updating…", "Обновление…")
+        data == null -> b("Filters unavailable", "Фильтры недоступны")
+        else -> "EasyList · EasyPrivacy · Cookie"
+    }
+    row(box, b("Filter lists", "Списки фильтрации"), description, "history") {
+        val lists = line(true)
+        val current = Filters.rules
+        if (current != null) {
+            fun detail(name: String, enabled: Boolean, kind: String) {
+                addText(lists, name, 16f, bold = true)
+                spacer(lists, 4)
+                val state = if (enabled) b("On", "Включено") else b("Off", "Выключено")
+                addText(lists, "$state · $kind", 14f, muted = true)
+                spacer(lists, 16)
+            }
+            detail("EasyList + AdGuard Mobile Ads", browser.blocking.ads, b("Ads and page elements", "Реклама и элементы страниц"))
+            detail("EasyPrivacy + HaGeZi Light", browser.blocking.trackers, b("Tracking requests", "Запросы трекеров"))
+            detail("EasyList Cookie", browser.blocking.banners, b("Non-modal notices", "Немодальные баннеры"))
+        } else addText(lists, description, 15f)
+        showSheet(b("Filter lists", "Списки фильтрации"), lists)
+    }
+    row(box, b("Update filters", "Обновить фильтры"), symbol = "refresh") {
+        if (Filters.updating.get()) return@row
+        sheet?.dismiss()
+        notice(b("Updating filters…", "Обновление фильтров…"))
+        val owner = java.lang.ref.WeakReference(this)
+        Filters.update(applicationContext) { success ->
+            owner.get()?.run {
+                runOnUiThread {
+                    if (!isDestroyed) notice(if (success) b("Filters updated", "Фильтры обновлены")
+                        else b("Update failed. Previous filters retained.", "Обновить не удалось. Сохранены прежние фильтры."))
+                }
+            }
+        }
+    }
+    spacer(box, 14)
+    if (page != null) box.addView(button(b("Reload page", "Обновить страницу"), true) {
+        sheet?.dismiss()
+        if (page === browser.visible && !page.crashed) page.session.reload()
+    })
+    showSheet(b("Content blocking", "Блокировка контента"), box)
 }
