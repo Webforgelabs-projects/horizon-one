@@ -67,7 +67,7 @@ private fun MainActivity.preference(
     addPreference(parent, row)
 }
 
-private fun MainActivity.preferenceRow(title: String, symbol: String) = line().apply {
+internal fun MainActivity.preferenceRow(title: String, symbol: String) = line().apply {
     minimumHeight = dp(52)
     setPaddingRelative(dp(12), dp(5), dp(8), dp(5))
     background = focusSurface(android.graphics.Color.TRANSPARENT, dp(10).toFloat(), colors.ink)
@@ -77,7 +77,7 @@ private fun MainActivity.preferenceRow(title: String, symbol: String) = line().a
 
 internal fun MainActivity.preferenceBadge(symbol: String): android.view.View {
     val tone = when (symbol) {
-        "theme", "motion", "desktop" -> 0xff795dd0.toInt()
+        "theme", "sliders", "motion", "desktop" -> 0xff795dd0.toInt()
         "search", "address", "archive", "restore" -> 0xff347bdb.toInt()
         "tabs", "scroll" -> 0xff586bd3.toInt()
         "cookie" -> 0xffbd7445.toInt()
@@ -101,7 +101,7 @@ internal fun MainActivity.preferenceBadge(symbol: String): android.view.View {
     }
 }
 
-private fun MainActivity.addPreference(parent: LinearLayout, row: LinearLayout) {
+internal fun MainActivity.addPreference(parent: LinearLayout, row: LinearLayout) {
     if (parent.childCount > 0) {
         parent.addView(android.view.View(this).apply {
             setBackgroundColor(colors.line)
@@ -185,6 +185,7 @@ internal fun MainActivity.settings() {
 
     section(b("Appearance", "Оформление"))
     preference(parent, b("Theme", "Тема"), themeName(), "theme") { themeOptions() }
+    preference(parent, b("Personalization", "Персонализация"), symbol = "sliders") { go("personalization") }
     settingToggle(b("Animations", "Анимации"), "animations", true, "motion")
     section(b("Tabs and navigation", "Вкладки и навигация"))
     val sleepLabel = b("Sleep tabs", "Выгрузка вкладок")
@@ -626,11 +627,14 @@ internal fun MainActivity.blockingOptions(page: Page? = null) {
         sheet?.dismiss()
         notice(b("Updating filters…", "Обновление фильтров…"))
         val owner = java.lang.ref.WeakReference(this)
-        Filters.update(applicationContext) { success ->
+        Filters.update(applicationContext) { result ->
             owner.get()?.run {
                 runOnUiThread {
-                    if (!isDestroyed) notice(if (success) b("Filters updated", "Фильтры обновлены")
-                        else b("Update failed. Previous filters retained.", "Обновить не удалось. Сохранены прежние фильтры."))
+                    if (!isDestroyed) notice(when (result) {
+                        FilterUpdate.UPDATED -> b("Filters updated", "Фильтры обновлены")
+                        FilterUpdate.CURRENT -> b("Filters are up to date", "Фильтры уже актуальны")
+                        FilterUpdate.FAILED -> b("Update failed. Previous filters retained.", "Обновить не удалось. Сохранены прежние фильтры.")
+                    })
                 }
             }
         }

@@ -14,14 +14,20 @@ internal class PullWebView(private val host: MainActivity) : WebView(host) {
     private var eligible = false
     private var gesture = 0
     private var distance = 0f
+    private var lastDrag = -1000L
+    val recentDrag get() = android.os.SystemClock.uptimeMillis() - lastDrag in 0L..250L
     private var lastReload = -2000L
     private val threshold = host.dp(88).toFloat()
     var canRefresh: () -> Boolean = { false }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && abs(event.y - startY) > host.dp(6)) {
+            lastDrag = event.eventTime
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 resetPull()
+                lastDrag = -1000L
                 startX = event.x
                 startY = event.y
                 eligible = scrollY == 0 && !canScrollVertically(-1) && canRefresh() &&

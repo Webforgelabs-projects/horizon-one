@@ -52,7 +52,10 @@ internal class Notices(text: String) {
     }
 }
 
+internal enum class FilterUpdate { UPDATED, CURRENT, FAILED }
+
 internal object Filters {
+    private var fingerprint: ByteArray? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val started = AtomicBoolean()
     val updating = AtomicBoolean()
@@ -82,14 +85,20 @@ internal object Filters {
                         val ads = it.part(12000000)
                         val tracking = it.part(12000000)
                         val cookies = it.part(3000000)
-                        require(it.read() == -1)
+                        val hash = when (it.read()) {
+                            -1 -> null
+                            1 -> ByteArray(32).also { bytes -> it.readFully(bytes); require(it.read() == -1) }
+                            else -> error("Unknown filter metadata")
+                        }
                         activate(ads, tracking, cookies)
+                        fingerprint = hash
                     }
                 }.recoverCatching {
                     val assets = context.assets
                     activate(assets.open("easylist.idx").use { it.readBytes() },
                         assets.open("easyprivacy.idx").use { it.readBytes() },
                         GZIPInputStream(assets.open("notices.bin")).use { it.readBytes() })
+                    fingerprint = assets.open("lists.sha256").use { it.readBytes() }
                 }
                 if (rules != null) for (old in listOf("domains.gz", "network-v2.gz"))
                     AtomicFile(File(context.filesDir, old)).delete()
@@ -137,44 +146,69 @@ internal object Filters {
                     }
                 }
             }
-            require(text.take(512).contains("! Title: $list", ignoreCase = true))
-            require(text.startsWith("[Adblock Plus") && (list == MOBILE || text.endsWith("\n")) && '\u0000' !in text)
-            require(text.length >= 400000)
-            when (list) {
-                MOBILE -> require(text.length < 1200000 && text.trimEnd().endsWith("!"))
-                LIGHT -> {
-                    val declared = text.take(4096).substringAfter("! Number of entries: ").substringBefore('\n').trim().toInt()
-                    require(declared in 60000..120000)
-                    val domain = Regex("""[|][|][A-Za-z0-9._-]{3,253}\^""")
-                    val rules = text.lineSequence().filter { domain.matches(it) }.toList()
-                    require(rules.size == declared)
-                    return rules.joinToString("\n", postfix = "\n") { it + "\$third-party" }
-                }
-                else -> require(text.takeLast(16000).contains("@@"))
-            }
-            require(text.lineSequence().take(160001).count() <= 160000)
-            return text
+            return validate(list, text)
         } finally {
             connection.disconnect()
         }
     }
 
-    fun update(context: Context, done: (Boolean) -> Unit) {
+    fun validate(list: String, text: String): String {
+        require(text.take(512).contains("! Title: $list", ignoreCase = true))
+        val header = text.take(40).let { if (list == MOBILE) it.removePrefix("!") else it }
+        require(header.startsWith("[Adblock Plus") && (list == MOBILE || text.endsWith("\n")) && '\u0000' !in text)
+        require(text.length >= 400000)
+        when (list) {
+            MOBILE -> {
+                require(text.length < 1200000)
+                val normalized = text.replace("\r", "")
+                val checksum = normalized.lineSequence().take(10).first { it.startsWith("! Checksum: ") }
+                val content = normalized.replaceFirst(checksum + "\n", "").replace(Regex("\n+"), "\n")
+                // AdGuard's list checksum detects incomplete downloads. HTTPS authenticates the source.
+                val bytes = java.security.MessageDigest.getInstance("MD5").digest(content.toByteArray())
+                require(java.util.Base64.getEncoder().withoutPadding().encodeToString(bytes) ==
+                    checksum.substringAfter(": ").trim().trimEnd('='))
+            }
+            LIGHT -> {
+                val declared = text.take(4096).substringAfter("! Number of entries: ").substringBefore('\n').trim().toInt()
+                require(declared in 60000..120000)
+                val domain = Regex("""[|][|][A-Za-z0-9._-]{3,253}\^""")
+                val rules = text.lineSequence().filter { domain.matches(it) }.toList()
+                require(rules.size == declared)
+                return rules.joinToString("\n", postfix = "\n") { it + "\$third-party" }
+            }
+            else -> require(text.takeLast(16000).contains("@@"))
+        }
+        require(text.lineSequence().take(160001).count() <= 160000)
+        return text
+    }
+
+    fun update(context: Context, done: (FilterUpdate) -> Unit) {
         if (!updating.compareAndSet(false, true)) return
         worker.execute {
             val result = runCatching {
-                fun index(name: String, ads: Boolean): ByteArray {
+                fun input(name: String, ads: Boolean): ByteArray {
                     val extra = download(if (ads) MOBILE else LIGHT)
-                    val bytes = (download(name) + extra + "\n").toByteArray()
+                    val bytes = (download(name) + extra.trimEnd() + "\n").toByteArray()
                     require(bytes.size <= 6000000)
+                    return bytes
+                }
+                fun index(bytes: ByteArray, ads: Boolean): ByteArray {
                     val data = requireNotNull(NativeRules.compile(bytes, ads))
                     require(data.size in 1500000..12000000)
                     return data
                 }
-                val ads = index("EasyList", true)
-                val tracking = index("EasyPrivacy", false)
+                val adsInput = input("EasyList", true)
+                val trackingInput = input("EasyPrivacy", false)
                 val cookies = download("Easylist Cookie List").toByteArray()
                 require(cookies.size <= 3000000)
+                val hash = java.security.MessageDigest.getInstance("SHA-256").run {
+                    update(adsInput)
+                    update(trackingInput)
+                    digest(cookies)
+                }
+                if (rules != null && hash.contentEquals(fingerprint)) return@runCatching FilterUpdate.CURRENT
+                val ads = index(adsInput, true)
+                val tracking = index(trackingInput, false)
                 val target = file(context)
                 val stream = target.startWrite()
                 try {
@@ -184,31 +218,36 @@ internal object Filters {
                         out.writeInt(data.size)
                         out.write(data)
                     }
+                    out.writeByte(1)
+                    out.write(hash)
                     out.flush()
                     gzip.finish()
                     stream.fd.sync()
                     activate(ads, tracking, cookies)
                     target.finishWrite(stream)
+                    fingerprint = hash
+                    FilterUpdate.UPDATED
                 } catch (e: Throwable) {
                     target.failWrite(stream)
                     throw e
                 }
             }
             updating.set(false)
-            done(result.isSuccess)
+            done(result.getOrDefault(FilterUpdate.FAILED))
         }
     }
 
     private val styles = Executors.newSingleThreadExecutor()
     fun prepare(page: Page, url: String, ads: Boolean, show: (String) -> Unit) {
         val document = page.documentId
+        val generation = page.styleGeneration
         val view = page.session
         styles.execute {
             if (!forRequest()) return@execute
             val selectors = if (ads) NativeRules.selectors(url).orEmpty() else ""
             val quoted = org.json.JSONObject.quote(selectors)
             view.post {
-                if (!page.crashed && page.documentId == document && page.session === view &&
+                if (!page.crashed && page.styleGeneration == generation && page.documentId == document && page.session === view &&
                     page.styledDocument != document && view.url == url) show(quoted)
             }
         }
@@ -242,6 +281,7 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
     }
 
     private fun installStyles(page: Page, document: Long, site: String, set: Notices, selectors: String) {
+        val generation = page.styleGeneration
         page.session.evaluateJavascript("""
             (() => {
               if (location.hostname.toLowerCase() !== ${org.json.JSONObject.quote(site)} || !document.body) return;
@@ -254,10 +294,20 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
               }
               const notices = new Set('${if (banners) set.selectors else ""}'.split(','));
               for (const selector of '${set.excluded(site)}'.split(',')) notices.delete(selector);
+              const marker = 'data-horizon-' + Math.random().toString(36).slice(2);
+              const style = document.createElement('style');
+              const hidden = new WeakMap();
               if (complex.length) {
-                const style = document.createElement('style');
                 style.textContent = complex.map(s => s+'{display:none!important}').join('\n');
                 (document.head || document.documentElement).appendChild(style);
+              }
+              function restore(e) {
+                const original = hidden.get(e);
+                if (!original) return;
+                if (e.style.display === 'none' && e.style.getPropertyPriority('display') === 'important')
+                  e.style.setProperty('display', ...original);
+                hidden.delete(e);
+                e.removeAttribute(marker);
               }
               function inspect(e) {
                 if (e.matches('body,html,main,article,form,video,audio,button,input,select,textarea,dialog')) return;
@@ -266,7 +316,11 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
                   ad = ad || ads.has('.'+c);
                   notice = notice || notices.has('.'+c);
                 }
-                if ((!ad && !notice) || !e.isConnected || e.closest('dialog,[aria-modal=true],[inert],[contenteditable=true]') ||
+                if (!ad && !notice) {
+                  if (hidden.has(e)) restore(e);
+                  return;
+                }
+                if (!e.isConnected || e.closest('dialog,[aria-modal=true],[inert],[contenteditable=true]') ||
                     e.querySelector('main,article,video,audio,form,input,dialog,[contenteditable=true]')) return;
                 const r = e.getBoundingClientRect();
                 if (!r.width || !r.height || r.height > innerHeight * (notice ? .32 : .55)) return;
@@ -278,11 +332,15 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
                   if (document.elementsFromPoint(innerWidth/2,innerHeight/2).some(n =>
                       getComputedStyle(n).position==='fixed')) return;
                 }
+                if (!hidden.has(e)) {
+                  hidden.set(e, [e.style.display, e.style.getPropertyPriority('display')]);
+                  e.setAttribute(marker,'');
+                }
                 e.style.setProperty('display','none','important');
               }
               function scan(root) {
                 inspect(root);
-                for (const e of root.querySelectorAll('[class],[id]')) inspect(e);
+                for (const e of root.querySelectorAll('[class],[id],['+marker+']')) inspect(e);
               }
               const pending = new Map();
               let scheduled = false;
@@ -301,11 +359,17 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
               });
               scan(document.body);
               observer.observe(document.body,{childList:true,subtree:true,attributeFilter:['id','class']});
-              window[id] = true;
+              window[id] = () => {
+                observer.disconnect();
+                pending.clear();
+                style.remove();
+                for (const e of document.querySelectorAll('['+marker+']')) restore(e);
+                delete window[id];
+              };
               return true;
             })()
         """) { result ->
-            if (result == "true" && page.documentId == document) page.styledDocument = document
+            if (result == "true" && page.styleGeneration == generation && page.documentId == document) page.styledDocument = document
         }
     }
 }

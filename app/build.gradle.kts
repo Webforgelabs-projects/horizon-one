@@ -10,8 +10,8 @@ android {
         applicationId = "app.horizon.one"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.2.2"
+        versionCode = 9
+        versionName = "1.2.3"
     }
     buildTypes {
         release { isMinifyEnabled = false }

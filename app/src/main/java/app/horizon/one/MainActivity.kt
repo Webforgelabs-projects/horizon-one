@@ -120,7 +120,7 @@ internal class MainActivity : Activity() {
                 if (link != null && newTab(link, private = false)) return@reload
                 val restored = setting("active", "")
                 val route = savedInstanceState?.getString("screen")
-                if (route in setOf("home", "tabs", "saved", "settings", "about", "downloads", "history")) {
+                if (route in setOf("home", "tabs", "saved", "settings", "personalization", "about", "downloads", "history")) {
                     screen = requireNotNull(route)
                     active = restored.takeIf { tab(it) != null }
                     currentFolder = savedInstanceState?.getString("folder").orEmpty()
@@ -182,7 +182,13 @@ internal class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (ready) render(configurationChanged = true)
+        if (!ready) return
+        if (immersive) {
+            browser.visible?.custom?.requestLayout()
+            root.requestApplyInsets()
+            return
+        }
+        render(configurationChanged = true)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -486,7 +492,7 @@ internal class MainActivity : Activity() {
     }
 
     internal fun render(transition: Boolean = false, configurationChanged: Boolean = false) {
-        if (!ready || isDestroyed) return
+        if (!ready || isDestroyed || immersive) return
         closeAddress()
         menuAnchor = null
         updateTabSelection = null
@@ -558,6 +564,7 @@ internal class MainActivity : Activity() {
             "saved" -> bookmarkList()
             "history" -> historyList()
             "downloads" -> downloads.render()
+            "personalization" -> personalization()
             "settings" -> settings()
             "about" -> about()
         }
@@ -732,7 +739,12 @@ internal class MainActivity : Activity() {
             "search.yahoo.com" -> "Yahoo"
             else -> null
         }
-        if (brand != null) return engineBadge(brand)
+        if (brand != null) {
+            if (size >= 48) return engineBadge(brand, size - 22).apply {
+                background = shape(colors.surface, dp(15).toFloat())
+            }
+            return engineBadge(brand, minOf(size, 20))
+        }
         val tile = FrameLayout(this).apply {
             background = shape(colors.surface, dp(if (size >= 48) 15 else 11).toFloat())
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -740,7 +752,7 @@ internal class MainActivity : Activity() {
         tile.addView(Symbol(this, "site", colors.accent), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         if (url.isNotBlank()) {
             val image = android.widget.ImageView(this).apply {
-                val inset = dp(if (size >= 48) 11 else 6)
+                val inset = dp(when { size >= 48 -> 11; size < 20 -> 2; else -> 6 })
                 setPadding(inset, inset, inset, inset)
                 scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
             }
@@ -896,16 +908,16 @@ internal class MainActivity : Activity() {
         (dock.bar.getChildAt(index) as Symbol).updateCount(if (amount > 99) "99+" else amount.toString())
     }
 
-    private fun hero(body: LinearLayout, welcome: Boolean) {
+    private fun hero(body: LinearLayout, welcome: Boolean, privateHome: Boolean = privateMode) {
         val panel = line(true).apply { gravity = Gravity.CENTER_HORIZONTAL }
         val mark = Mark(this, dark())
         panel.addView(mark, LinearLayout.LayoutParams(dp(if (welcome) 78 else 72), dp(if (welcome) 59 else 55)))
         spacer(panel, 18)
-        val title = label(if (privateMode) b("Private tab", "Приватная вкладка") else "Horizon One", 28f,
-            if (privateMode) colors.privateTint else colors.ink, true).apply { gravity = Gravity.CENTER }
+        val title = label(if (privateHome) b("Private tab", "Приватная вкладка") else "Horizon One", 28f,
+            if (privateHome) colors.privateTint else colors.ink, true).apply { gravity = Gravity.CENTER }
         panel.addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         spacer(panel, 6)
-        val subtitle = label(if (privateMode) b("Separate site data. No browsing history.", "Отдельные данные сайтов. Без истории посещений.") else "Beyond the ordinary.",
+        val subtitle = label(if (privateHome) b("Separate site data. No browsing history.", "Отдельные данные сайтов. Без истории посещений.") else "Beyond the ordinary.",
             14f, colors.muted).apply { gravity = Gravity.CENTER }
         panel.addView(subtitle, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         body.addView(panel, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -923,29 +935,67 @@ internal class MainActivity : Activity() {
 
     private fun home() {
         val body = scroll()
-        spacer(body, if (resources.configuration.screenHeightDp >= 700) 48 else 20)
-        hero(body, false)
-        spacer(body, 29)
-        searchPill(body)
-        if (privateMode) return
-        spacer(body, 24)
+        if (!privateMode) bindWallpaper(pane)
+        populateHome(body, homeLayout(), resources.configuration.screenWidthDp, resources.configuration.screenHeightDp)
+    }
+
+    internal fun populateHome(body: LinearLayout, layout: HomeLayout, widthDp: Int, heightDp: Int, preview: Boolean = false) {
+        val privateHome = privateMode && !preview
+        val tall = heightDp >= 700
+        val spacesVisible = layout.folders && list(TAB_FOLDER).isNotEmpty()
+        val centered = !privateHome && !layout.shortcuts && !spacesVisible
+        val minimal = centered && !layout.name && !layout.slogan
+        if (centered) {
+            body.gravity = Gravity.CENTER_VERTICAL
+            body.setPadding(dp(UI.gutter), dp(8), dp(UI.gutter), dp(UI.navigation + 34))
+        }
+        if (privateHome || layout.name && layout.slogan) {
+            if (!centered) spacer(body, if (tall) 48 else 20)
+            hero(body, false, privateHome)
+            spacer(body, 29)
+        } else {
+            if (!centered) spacer(body, if (tall) 48 else 20)
+            val logoWidth = if (minimal && heightDp >= 480) 76 else if (heightDp < 420) 48 else 64
+            body.addView(Mark(this, dark()), LinearLayout.LayoutParams(dp(logoWidth), dp(logoWidth * 55 / 72)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            })
+            if (layout.name || layout.slogan) {
+                spacer(body, 16)
+                if (layout.name) addText(body, "Horizon One", 28f, bold = true).gravity = Gravity.CENTER
+                else addText(body, "Beyond the ordinary.", 14f, muted = true).gravity = Gravity.CENTER
+            }
+            spacer(body, if (heightDp < 420) 18 else if (minimal) 30 else 24)
+        }
+        searchPill(body, preview)
+        if (minimal) body.getChildAt(body.childCount - 1).apply {
+            layoutParams = LinearLayout.LayoutParams(dp((widthDp - 52).coerceIn(1, 460)), WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            background = focusSurface(colors.surface, dp(28).toFloat(), colors.ink, colors.line)
+        }
+        if (privateHome) return
+        if (layout.shortcuts) shortcutGrid(body, widthDp, preview)
+        if (spacesVisible) spaces(body, preview)
+    }
+
+    private fun shortcutGrid(body: LinearLayout, widthDp: Int, preview: Boolean) {
+        spacer(body, 20)
         val shortcuts = list(SHORTCUT).sortedBy(Entry::order)
-        addText(body, b("Shortcuts", "Ярлыки"), 17f, bold = true)
-        spacer(body, 10)
-        grid(body, listOf<Entry?>(null) + shortcuts, when { resources.configuration.screenWidthDp >= 560 -> 6; resources.configuration.screenWidthDp < 340 -> 3; else -> 4 }) { item ->
+        val size = if (widthDp < 320) 50 else 56
+        grid(body, listOf<Entry?>(null) + (if (preview) shortcuts.take(15) else shortcuts), when { widthDp >= 560 -> 6; widthDp < 340 -> 3; else -> 4 }) { item ->
             line(true).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                val graphic = item?.let { siteIconView(it.url, 48) } ?: Symbol(this@MainActivity, "new", colors.accent).apply {
+                val graphic = item?.let { siteIconView(it.url, size) } ?: Symbol(this@MainActivity, "new", colors.accent).apply {
                     background = shape(colors.surface, dp(15).toFloat())
                 }
-                addView(graphic, LinearLayout.LayoutParams(dp(48), dp(48)))
+                addView(graphic, LinearLayout.LayoutParams(dp(size), dp(size)))
                 val title = item?.title ?: b("Add", "Добавить")
                 addView(label(title, 12f, colors.muted).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
                 }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(7) })
-                minimumHeight = dp(73)
+                minimumHeight = dp(82)
                 background = focusSurface(Color.TRANSPARENT, dp(14).toFloat(), colors.ink)
                 setOnClickListener { if (item == null) editShortcut(null) else navigate(item.url) }
                 if (item != null) setOnLongClickListener {
@@ -956,6 +1006,9 @@ internal class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    private fun spaces(body: LinearLayout, preview: Boolean) {
         val folders = list(TAB_FOLDER).sortedBy(Entry::order)
         val sizes = list(TAB).groupingBy(Entry::folder).eachCount()
         if (folders.isNotEmpty()) {
@@ -972,7 +1025,7 @@ internal class MainActivity : Activity() {
                 toggle.contentDescription = if (squares) b("List view", "Список") else b("Grid view", "Сетка")
                 val columns = if (!squares || resources.configuration.fontScale > 1.4f) 1
                     else if (folders.size >= 3 && resources.configuration.screenWidthDp >= 376 && resources.configuration.fontScale <= 1f) 3 else 2
-                grid(cards, folders, columns, gap = 10) { folder ->
+                grid(cards, if (preview) folders.take(6) else folders, columns, gap = 10) { folder ->
                     line(squares).apply {
                         gravity = if (squares) Gravity.START else Gravity.CENTER_VERTICAL
                         minimumHeight = dp(if (squares) 96 else 64)
@@ -1015,7 +1068,7 @@ internal class MainActivity : Activity() {
         }
     }
 
-    private fun searchPill(body: LinearLayout) {
+    private fun searchPill(body: LinearLayout, preview: Boolean) {
         val search = line().apply {
             setPadding(dp(6), 0, dp(3), 0)
             background = focusSurface(colors.surface, dp(16).toFloat(), colors.ink, colors.line)
@@ -1028,8 +1081,11 @@ internal class MainActivity : Activity() {
             background = focusSurface(Color.TRANSPARENT, dp(15).toFloat(), colors.ink)
             setOnClickListener { engineOptions() }
         }
-        engineIndicator = indicator
-        refreshEngineSelection()
+        if (preview) indicator.addView(engineBadge(engineName()), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        else {
+            engineIndicator = indicator
+            refreshEngineSelection()
+        }
         search.addView(indicator, LinearLayout.LayoutParams(dp(48), dp(48)))
         body.addView(search, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
@@ -1192,7 +1248,7 @@ internal class MainActivity : Activity() {
         }
     }
 
-    internal fun engineBadge(name: String): View {
+    internal fun engineBadge(name: String, iconDp: Int = 20): View {
         val badge = FrameLayout(this)
         val resource = when (name) {
             "Google" -> R.drawable.engine_google
@@ -1213,7 +1269,7 @@ internal class MainActivity : Activity() {
                 "Startpage" -> setColorFilter(if (dark()) 0xffaea7fa.toInt() else 0xff5148a1.toInt())
             }
         }
-        badge.addView(graphic, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        badge.addView(graphic, FrameLayout.LayoutParams(dp(iconDp), dp(iconDp), Gravity.CENTER))
         return badge
     }
 
@@ -1666,6 +1722,7 @@ internal class MainActivity : Activity() {
             actions += Triple("search", b("Find on page", "Найти на странице")) { findPage(page) }
             actions += Triple("copy", b("Copy address", "Копировать адрес")) { copy(item.url) }
             actions += Triple("share", b("Share link", "Поделиться ссылкой")) { shareText(item.url) }
+            if (!privateMode) actions += Triple("shortcut", b("Add shortcut", "Добавить ярлык")) { addPageShortcut(item) }
             if (!privateMode) actions += Triple("saved", b("Add bookmark", "Добавить закладку")) { editBookmark(null, item) }
             actions += Triple("desktop", b("Desktop layout", "Разметка для ПК")) { browser.switchDesktop(page) }
             if (!privateMode) actions += Triple("popup", b("Open in another browser", "Открыть в другом браузере")) { openExternalBrowser(item.url) }
@@ -1677,6 +1734,7 @@ internal class MainActivity : Activity() {
             }
         }
         if (screen != "saved") actions += Triple("saved", b("Bookmarks", "Закладки")) { go("saved") }
+        if (screen == "home" && !privateMode) actions += Triple("sliders", b("Personalization", "Персонализация")) { go("personalization") }
         actions += Triple("settings", b("Settings", "Настройки")) { go("settings") }
         val quick = listOf(
             MenuAction(b("New private tab", "Новая приватная вкладка"), "lock", 0) { newTab(private = true) },

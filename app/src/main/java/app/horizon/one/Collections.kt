@@ -508,26 +508,57 @@ internal fun MainActivity.editBookmark(bookmark: Entry?, page: Entry? = null) {
     }
 }
 
-private fun MainActivity.editLink(item: Entry, label: String, after: () -> Unit) {
+internal fun MainActivity.addPageShortcut(page: Entry) {
+    val title = pageLabel(page.title, page.url).ifEmpty { displayAddress(page.url) }
+    editLink(Entry(SHORTCUT, title = title, url = page.url), b("Add shortcut", "Добавить ярлык"), true) {
+        notice(b("Shortcut added", "Ярлык добавлен"))
+    }
+}
+
+internal fun shortcutKey(url: String): String = runCatching {
+    val uri = java.net.URI(url)
+    val origin = uri.scheme.lowercase() + "://" + uri.rawAuthority.lowercase()
+    origin + uri.rawPath.ifEmpty { "/" } + uri.rawQuery?.let { "?$it" }.orEmpty() +
+        uri.rawFragment?.let { "#$it" }.orEmpty()
+}.getOrDefault(url)
+
+private fun MainActivity.editLink(item: Entry, label: String, fromPage: Boolean = false, after: () -> Unit) {
     val box = line(true)
+    if (fromPage) {
+        box.addView(siteIconView(item.url, 48), LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(12)
+        })
+    }
     val title = field(b("Name", "Название"), item.title)
     val address = field(b("Web address", "Адрес сайта"), item.url)
     box.addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     spacer(box, 8)
     box.addView(address, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     spacer(box, 12)
-    box.addView(button(b("Save", "Сохранить"), true) {
+    val actions = line()
+    if (fromPage) actions.addView(button(b("Cancel", "Отмена")) { sheet?.dismiss() },
+        LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
+    actions.addView(button(if (fromPage) b("Add", "Добавить") else b("Save", "Сохранить"), true) {
         val value = address.text.toString().trim()
         val url = Address.web(value) ?: Address.web("https://$value")
         if (url == null || url.length > 32768) {
             address.error = b("Enter a valid web address", "Введите корректный адрес")
             return@button
         }
+        if (item.kind == SHORTCUT) {
+            val key = shortcutKey(url)
+            if (list(SHORTCUT).any { it.id != item.id && shortcutKey(it.url) == key }) {
+                address.error = b("Shortcut already exists", "Такой ярлык уже есть")
+                return@button
+            }
+        }
         val name = title.text.toString().trim().ifEmpty { displayAddress(url) }.take(4096)
         put(item.copy(title = name, url = url))
         sheet?.dismiss()
         after()
-    }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+    box.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     showSheet(label, box)
 }
 

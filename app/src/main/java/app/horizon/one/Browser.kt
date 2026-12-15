@@ -50,6 +50,7 @@ internal class Page(val id: String, val private: Boolean, var session: WebView) 
     var forward = false
     var progress = 100
     var documentId = 0L
+    var styleGeneration = 0L
     var styledDocument = -1L
     var failure = 0
     var fullScreen = false
@@ -88,10 +89,19 @@ internal class Browser(private val host: MainActivity) {
 
     fun configure() {
         Filters.start(host.applicationContext)
+        val previous = blocking
         blocking = Blocking(host.setting("blockAds", "true") == "true",
             host.setting("blockTrackers", "false") == "true",
             host.setting("hideBanners", "false") == "true",
             host.setting("filterExceptions", "").split(' ').mapNotNull(::siteName).toSet())
+        if (blocking != previous) for (page in live.values.toList()) {
+            if (page.crashed || page.site.isBlank()) continue
+            page.styleGeneration++
+            page.styledDocument = -1L
+            page.session.evaluateJavascript(
+                "(() => {const stop = window[Symbol.for('horizon.observer')]; if (typeof stop === 'function') stop()})()", null)
+            if (page.failure == 0) blocking.applyCosmetics(page, page.site)
+        }
         scheduleSleep()
     }
 
@@ -378,6 +388,12 @@ internal class Browser(private val host: MainActivity) {
             var scrollRun = 0
             view.setOnScrollChangeListener { _, _, y, _, old ->
                 if (visible == page) {
+                    // Search results can adjust the scroll anchor as streamed sections expand.
+                    // Do not resize the viewport in response to that layout change.
+                    if (!view.recentDrag && y > host.dp(32) && page.sourceUrl.startsWith("https://www.google.com/search?")) {
+                        scrollRun = 0
+                        return@setOnScrollChangeListener
+                    }
                     val delta = y - old
                     if ((scrollRun > 0 && delta < 0) || (scrollRun < 0 && delta > 0)) scrollRun = 0
                     scrollRun += delta

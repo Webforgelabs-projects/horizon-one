@@ -217,6 +217,13 @@ internal class Symbol(context: Context, private var name: String, private val in
             "site" -> { canvas.drawCircle(12f, 12f, 8f, paint); canvas.drawOval(8f, 4f, 16f, 20f, paint); path(5f, 12f, 19f, 12f) }
             "down" -> path(7f, 9f, 12f, 14f, 17f, 9f)
             "check" -> path(5f, 12f, 10f, 17f, 19f, 7f)
+            "sliders" -> {
+                for ((x, y) in listOf(8f to 7f, 16f to 17f)) {
+                    canvas.drawLine(3f, y, x - 2.6f, y, paint)
+                    canvas.drawCircle(x, y, 2.6f, paint)
+                    canvas.drawLine(x + 2.6f, y, 21f, y, paint)
+                }
+            }
             "theme" -> { canvas.drawCircle(12f, 12f, 8f, paint); path(12f, 4f, 12f, 20f) }
             "motion" -> { path(3f, 13f, 8f, 13f, 11f, 6f, 15f, 18f, 18f, 12f, 21f, 12f) }
             "window" -> { round(3f, 5f, 21f, 19f, 3f); path(3f, 14f, 21f, 14f) }
@@ -241,7 +248,31 @@ internal class Symbol(context: Context, private var name: String, private val in
             "scroll" -> { path(5f, 5f, 5f, 19f); path(2f, 8f, 5f, 5f, 8f, 8f); path(2f, 16f, 5f, 19f, 8f, 16f); path(12f, 8f, 21f, 8f); path(12f, 12f, 18f, 12f); path(12f, 16f, 20f, 16f) }
             "restore" -> { canvas.drawArc(RectF(4f, 4f, 20f, 20f), -155f, 297f, false, paint); path(4f, 4f, 4f, 10f, 10f, 10f); path(12f, 8f, 12f, 12f, 15f, 14f) }
             "popup" -> { round(3f, 7f, 16f, 20f, 2.5f); path(12f, 4f, 21f, 4f, 21f, 13f); path(21f, 4f, 12f, 13f) }
-            "cookie" -> { path(18f, 5f, 16f, 8f, 19f, 10f, 21f, 10f, 21f, 15f, 18f, 19f, 13f, 21f, 8f, 20f, 4f, 17f, 3f, 12f, 5f, 7f, 10f, 4f, 15f, 4f, 18f, 5f); canvas.drawCircle(9f, 10f, .75f, paint); canvas.drawCircle(12f, 16f, .75f, paint) }
+            "shortcut" -> {
+                round(3f, 3f, 11f, 11f, 2.3f)
+                round(14f, 3f, 21f, 11f, 2.3f)
+                round(3f, 14f, 11f, 21f, 2.3f)
+                path(14f, 17.5f, 21f, 17.5f)
+                path(17.5f, 14f, 17.5f, 21f)
+            }
+            "cookie" -> {
+                val outline = android.graphics.Path().apply {
+                    moveTo(13f, 2.6f)
+                    cubicTo(7.4f, 2f, 2.5f, 6.4f, 2.5f, 12f)
+                    cubicTo(2.5f, 17.25f, 6.75f, 21.5f, 12f, 21.5f)
+                    cubicTo(17.4f, 21.5f, 21.8f, 17f, 21.45f, 11.5f)
+                    quadTo(17.6f, 12.1f, 17.1f, 8.1f)
+                    quadTo(12.5f, 7.9f, 13f, 2.6f)
+                    close()
+                }
+                canvas.drawPath(outline, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(8.6f, 8.5f, 1.05f, paint)
+                canvas.drawCircle(13f, 12f, 1.18f, paint)
+                canvas.drawCircle(8f, 14.4f, .95f, paint)
+                canvas.drawCircle(14.9f, 16.6f, .95f, paint)
+                paint.style = Paint.Style.STROKE
+            }
             "shield" -> { path(12f, 3f, 20f, 6f, 19f, 14f, 16f, 18f, 12f, 21f, 8f, 18f, 5f, 14f, 4f, 6f, 12f, 3f); path(8.5f, 12f, 11f, 14.5f, 15.5f, 9.5f) }
             "trash" -> { path(4f, 6f, 20f, 6f); path(9f, 6f, 9f, 3f, 15f, 3f, 15f, 6f); path(6f, 6f, 7f, 20f, 17f, 20f, 18f, 6f); path(10f, 10f, 10f, 16f); path(14f, 10f, 14f, 16f) }
             "archive" -> { round(3f, 4f, 21f, 9f, 1.4f); path(5f, 9f, 5f, 20f, 19f, 20f, 19f, 9f); path(9f, 13f, 15f, 13f) }
