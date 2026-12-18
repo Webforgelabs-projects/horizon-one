@@ -19,8 +19,19 @@ internal class Favicons(private val host: MainActivity) {
         return "${uri.scheme}://${uri.rawAuthority}"
     }
 
-    private fun key(origin: String) = MessageDigest.getInstance("SHA-256").digest(origin.encodeToByteArray())
-        .joinToString("") { "%02x".format(it.toInt() and 255) }
+    private val keys = LruCache<String, String>(64)
+    private fun key(origin: String): String {
+        keys.get(origin)?.let { return it }
+        val digits = "0123456789abcdef"
+        val hash = MessageDigest.getInstance("SHA-256").digest(origin.encodeToByteArray())
+        return buildString(64) {
+            for (byte in hash) {
+                val value = byte.toInt() and 255
+                append(digits[value ushr 4])
+                append(digits[value and 15])
+            }
+        }.also { keys.put(origin, it) }
+    }
 
     fun remember(url: String, bitmap: Bitmap) {
         val origin = origin(url) ?: return

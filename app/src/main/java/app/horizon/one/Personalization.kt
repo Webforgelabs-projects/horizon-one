@@ -36,12 +36,28 @@ internal fun MainActivity.homeLayout() = template().layout(::setting)
 
 internal fun MainActivity.personalization() {
     val body = scroll()
+    fun group(parent: LinearLayout): LinearLayout = line(true).also {
+        it.background = shape(colors.surface, dp(16).toFloat(), colors.line)
+        it.clipToOutline = true
+        parent.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+    }
     heading(body, b("Personalization", "Персонализация"))
+    fun sectionTitle(en: String, ru: String) {
+        addText(body, b(en, ru), 13f, muted = true, bold = true).apply {
+            letterSpacing = .015f
+            setPaddingRelative(dp(12), 0, 0, 0)
+        }
+        spacer(body, 8)
+    }
+    sectionTitle("Appearance", "Внешний вид")
+    preference(group(body), b("Theme", "Тема"), themeName(), "theme") { themeOptions() }
+    spacer(body, 20)
+    sectionTitle("Homepage style", "Стиль домашней страницы")
     val cards = line()
     val previews = mutableListOf<HomeImage>()
     val section = line(true)
     val config = resources.configuration
-    val cardWidth = maxOf(99, (88 * config.fontScale).toInt())
+    val cardWidth = maxOf(100, 38 + (58 * config.fontScale).toInt())
     val room = config.screenWidthDp - 2 * UI.gutter
     val narrow = room < 3 * cardWidth + 16
     if (narrow) {
@@ -50,7 +66,7 @@ internal fun MainActivity.personalization() {
             addView(cards)
         }, MATCH_PARENT, WRAP_CONTENT)
     } else {
-        body.addView(cards, LinearLayout.LayoutParams(dp(minOf(room, 480)), WRAP_CONTENT).apply {
+        body.addView(cards, LinearLayout.LayoutParams(if (room > 480) dp(480) else MATCH_PARENT, WRAP_CONTENT).apply {
             gravity = Gravity.CENTER_HORIZONTAL
         })
     }
@@ -76,6 +92,8 @@ internal fun MainActivity.personalization() {
             card.isSelected = active
             card.background = focusSurface(colors.surface, dp(17).toFloat(), colors.ink,
                 if (active) colors.accent else colors.line)
+            checks[index].animate().cancel()
+            checks[index].alpha = 1f
             checks[index].visibility = if (active) View.VISIBLE else View.INVISIBLE
         }
         section.visibility = if (selected == HomeTemplate.CUSTOM) View.VISIBLE else View.GONE
@@ -113,14 +131,24 @@ internal fun MainActivity.personalization() {
         if (narrow && mode == initial) card.post { card.requestRectangleOnScreen(android.graphics.Rect(0, 0, card.width, card.height), true) }
     }
     select(initial)
+    spacer(body, 12)
+    val position = b("Search bar position", "Положение строки поиска")
+    val positions = listOf("top" to b("Top", "Сверху"), "bottom" to b("Bottom", "Снизу"))
+    preference(group(body), position, positions[if (bottomSearch()) 1 else 0].second, "search") {
+        choices(position, positions, setting("home.position", "top")) {
+            change("home.position", it)
+            render()
+        }
+    }
     spacer(body, 20)
-    addText(body, b("Background", "Фон"), 15f, muted = true, bold = true)
-    row(body, b("Choose image", "Выбрать изображение"), symbol = "image") { chooseWallpaper() }
+    sectionTitle("Wallpaper", "Обои")
+    val wallpaper = group(body)
+    preference(wallpaper, b("Choose image", "Выбрать изображение"), symbol = "image") { chooseWallpaper() }
     if (previews.isNotEmpty()) {
         val controls = listOf("zoom" to b("Zoom", "Масштаб"), "x" to b("Horizontal", "По горизонтали"),
             "y" to b("Vertical", "По вертикали"), "dim" to b("Dimming", "Затемнение"), "blur" to b("Blur", "Размытие"))
         for ((key, title) in controls) {
-            val strip = line()
+            val strip = line().apply { setPaddingRelative(dp(12), 0, dp(4), 0) }
             strip.addView(label(title, 14f), LinearLayout.LayoutParams(0, WRAP_CONTENT, .43f))
             val slider = SeekBar(this).apply {
                 contentDescription = title
@@ -142,18 +170,18 @@ internal fun MainActivity.personalization() {
                 })
             }
             strip.addView(slider, LinearLayout.LayoutParams(0, dp(48), .57f))
-            body.addView(strip)
+            wallpaper.addView(strip)
         }
-        row(body, b("Use default background", "Стандартный фон"), symbol = "restore") {
+        preference(wallpaper, b("Use default background", "Стандартный фон"), symbol = "restore") {
             resetHomeImage()
             render()
         }
     }
     body.addView(section)
-    spacer(section, 14)
-    addText(section, b("Page elements", "Элементы страницы"), 15f, muted = true, bold = true)
-    val group = line(true)
-    section.addView(group)
+    spacer(section, 20)
+    addText(section, b("Page elements", "Элементы страницы"), 13f, muted = true, bold = true).setPaddingRelative(dp(12), 0, 0, 0)
+    spacer(section, 8)
+    val elementsGroup = group(section)
     for ((key, glyph, title) in elements) {
         val pref = "home.custom.$key"
         val strip = preferenceRow(title, glyph)
@@ -167,12 +195,16 @@ internal fun MainActivity.personalization() {
         }
         strip.addView(toggle)
         strip.setOnClickListener { toggle.performClick() }
-        addPreference(group, strip)
+        addPreference(elementsGroup, strip)
     }
-    spacer(body, 16)
-    row(body, b("Restore defaults", "Восстановить оформление"), symbol = "restore") {
+    spacer(body, 20)
+    sectionTitle("Navigation", "Навигация")
+    preference(group(body), b("Navigation actions", "Действия навигационной панели"), symbol = "sliders") { go("navigation") }
+    spacer(body, 12)
+    preference(group(body), b("Restore defaults", "Восстановить оформление"), symbol = "restore") {
         resetHomeImage()
         change("home.template", "classic")
+        change("home.position", "top")
         for ((key) in elements) {
             change("home.custom.$key", customDefault(key))
         }
@@ -188,14 +220,22 @@ private class HomePreview(private val host: MainActivity, private val mode: Home
     private val logicalHeight = maxOf(config.screenWidthDp, config.screenHeightDp).coerceIn(
         logicalWidth * 18 / 10, logicalWidth * 22 / 10)
     private val page = host.line(true)
-    val photo = host.bindWallpaper(this)
+    private val viewport = FrameLayout(host).apply {
+        pivotX = 0f
+        pivotY = 0f
+    }
+    val photo = host.bindWallpaper(viewport)
 
     init {
         background = shape(host.colors.bg, host.dp(12).toFloat())
         clipToOutline = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         descendantFocusability = FOCUS_BLOCK_DESCENDANTS
-        addView(page, MATCH_PARENT, MATCH_PARENT)
+        addView(viewport, LayoutParams(host.dp(logicalWidth), host.dp(logicalHeight)))
+        viewport.addView(page, LayoutParams(MATCH_PARENT, MATCH_PARENT).apply {
+            if (host.bottomSearch()) bottomMargin = host.dp(UI.navigation + UI.search + 32)
+        })
+        if (host.bottomSearch()) viewport.addView(host.bottomSearchView(true), host.bottomSearchParams())
         refresh()
         val dock = host.line().apply {
             setPadding(host.dp(16), 0, host.dp(16), host.dp(10))
@@ -204,7 +244,8 @@ private class HomePreview(private val host: MainActivity, private val mode: Home
         val size = host.dp(UI.navigation)
         val radius = size / 2f
         bar.background = shape(host.colors.surface, radius, host.colors.line)
-        for (icon in listOf("home", "new", "tabs", "saved")) {
+        for (key in host.buttons(LayoutScope.HOME)) {
+            val icon = actionIcon(key)
             val symbol = Symbol(host, icon, host.colors.ink, opticalSize = 28)
             if (icon == "home") symbol.background = shape(if (host.dark()) 0x22ffffff else 0x11000000, radius)
             if (icon == "tabs") symbol.updateCount(host.list(TAB).size.coerceAtMost(99).toString())
@@ -214,7 +255,7 @@ private class HomePreview(private val host: MainActivity, private val mode: Home
         dock.addView(Symbol(host, "more", host.colors.ink, opticalSize = 28).apply {
             background = shape(host.colors.surface, radius, host.colors.line)
         }, LinearLayout.LayoutParams(size, size).apply { marginStart = host.dp(8) })
-        addView(dock, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        viewport.addView(dock, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
     }
 
     fun refresh() {
@@ -228,19 +269,11 @@ private class HomePreview(private val host: MainActivity, private val mode: Home
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        super.onMeasure(MeasureSpec.makeMeasureSpec(host.dp(logicalWidth), MeasureSpec.EXACTLY),
+        val h = w * logicalHeight / logicalWidth
+        viewport.measure(MeasureSpec.makeMeasureSpec(host.dp(logicalWidth), MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(host.dp(logicalHeight), MeasureSpec.EXACTLY))
-        setMeasuredDimension(w, w * logicalHeight / logicalWidth)
-    }
-
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        super.onLayout(changed, 0, 0, host.dp(logicalWidth), host.dp(logicalHeight))
-    }
-
-    override fun dispatchDraw(canvas: android.graphics.Canvas) {
-        val state = canvas.save()
-        canvas.scale(width.toFloat() / host.dp(logicalWidth), height.toFloat() / host.dp(logicalHeight))
-        super.dispatchDraw(canvas)
-        canvas.restoreToCount(state)
+        viewport.scaleX = w.toFloat() / viewport.measuredWidth
+        viewport.scaleY = h.toFloat() / viewport.measuredHeight
+        setMeasuredDimension(w, h)
     }
 }

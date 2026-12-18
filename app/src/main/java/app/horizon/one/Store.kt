@@ -154,6 +154,17 @@ internal class Store(context: Context) : SQLiteOpenHelper(context, "horizon.db",
         ids.forEach { writableDatabase.delete("history", "id=?", arrayOf(it.toString())) }
     }
 
+    fun undoVisits(entries: List<Visit>) = atomic {
+        val limit = historyLimit()
+        if (limit != 0) {
+            entries.forEach {
+                writableDatabase.execSQL("INSERT OR IGNORE INTO history(id,url,title,date) VALUES(?,?,?,?)",
+                    arrayOf<Any>(it.id, it.url, it.title, it.date))
+            }
+            prune(limit)
+        }
+    }
+
     fun clearHistory() {
         writableDatabase.delete("history", null, null)
     }

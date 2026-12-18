@@ -216,6 +216,12 @@ internal class Symbol(context: Context, private var name: String, private val in
             }
             "site" -> { canvas.drawCircle(12f, 12f, 8f, paint); canvas.drawOval(8f, 4f, 16f, 20f, paint); path(5f, 12f, 19f, 12f) }
             "down" -> path(7f, 9f, 12f, 14f, 17f, 9f)
+            "selectVisits" -> {
+                path(3f, 7f, 5f, 9f, 9f, 5f)
+                path(12f, 7f, 21f, 7f)
+                path(3f, 16f, 5f, 18f, 9f, 14f)
+                path(12f, 16f, 21f, 16f)
+            }
             "check" -> path(5f, 12f, 10f, 17f, 19f, 7f)
             "sliders" -> {
                 for ((x, y) in listOf(8f to 7f, 16f to 17f)) {

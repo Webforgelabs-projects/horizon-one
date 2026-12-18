@@ -238,15 +238,23 @@ internal object Filters {
     }
 
     private val styles = Executors.newSingleThreadExecutor()
+    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
     fun prepare(page: Page, url: String, ads: Boolean, show: (String) -> Unit) {
+        if (page.pendingStyles != null) return
+        val task = Any()
+        page.pendingStyles = task
         val document = page.documentId
         val generation = page.styleGeneration
         val view = page.session
         styles.execute {
-            if (!forRequest()) return@execute
-            val selectors = if (ads) NativeRules.selectors(url).orEmpty() else ""
-            val quoted = org.json.JSONObject.quote(selectors)
-            view.post {
+            val quoted = if (forRequest()) {
+                org.json.JSONObject.quote(if (ads) NativeRules.selectors(url).orEmpty() else "")
+            } else null
+            main.post {
+                if (page.pendingStyles !== task) return@post
+                page.pendingStyles = null
+                if (quoted == null) return@post
                 if (!page.crashed && page.styleGeneration == generation && page.documentId == document && page.session === view &&
                     page.styledDocument != document && view.url == url) show(quoted)
             }
@@ -309,6 +317,18 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
                 hidden.delete(e);
                 e.removeAttribute(marker);
               }
+              const hide = [], reveal = [];
+              function applyChanges() {
+                for (const e of reveal) restore(e);
+                for (const e of hide) {
+                  if (!hidden.has(e)) {
+                    hidden.set(e, [e.style.display, e.style.getPropertyPriority('display')]);
+                    e.setAttribute(marker,'');
+                  }
+                  e.style.setProperty('display','none','important');
+                }
+                hide.length = reveal.length = 0;
+              }
               function inspect(e) {
                 if (e.matches('body,html,main,article,form,video,audio,button,input,select,textarea,dialog')) return;
                 let ad = ads.has('#'+e.id), notice = notices.has('#'+e.id);
@@ -317,7 +337,7 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
                   notice = notice || notices.has('.'+c);
                 }
                 if (!ad && !notice) {
-                  if (hidden.has(e)) restore(e);
+                  if (hidden.has(e)) reveal.push(e);
                   return;
                 }
                 if (!e.isConnected || e.closest('dialog,[aria-modal=true],[inert],[contenteditable=true]') ||
@@ -332,11 +352,7 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
                   if (document.elementsFromPoint(innerWidth/2,innerHeight/2).some(n =>
                       getComputedStyle(n).position==='fixed')) return;
                 }
-                if (!hidden.has(e)) {
-                  hidden.set(e, [e.style.display, e.style.getPropertyPriority('display')]);
-                  e.setAttribute(marker,'');
-                }
-                e.style.setProperty('display','none','important');
+                hide.push(e);
               }
               function scan(root) {
                 inspect(root);
@@ -353,11 +369,18 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
                 scheduled = true;
                 requestAnimationFrame(() => {
                   scheduled = false;
-                  for (const [e,deep] of pending) if(e.isConnected) deep ? scan(e) : inspect(e);
+                  for (const [e,deep] of pending) {
+                    if (!e.isConnected) continue;
+                    let parent = e.parentElement;
+                    while (parent && !pending.get(parent)) parent = parent.parentElement;
+                    if (!parent) deep ? scan(e) : inspect(e);
+                  }
+                  applyChanges();
                   pending.clear();
                 });
               });
               scan(document.body);
+              applyChanges();
               observer.observe(document.body,{childList:true,subtree:true,attributeFilter:['id','class']});
               window[id] = () => {
                 observer.disconnect();

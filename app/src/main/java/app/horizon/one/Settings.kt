@@ -44,7 +44,7 @@ internal fun MainActivity.engineOptions() {
     }
 }
 
-private fun MainActivity.preference(
+internal fun MainActivity.preference(
     parent: LinearLayout,
     title: String,
     value: String = "",
@@ -184,7 +184,6 @@ internal fun MainActivity.settings() {
     preference(parent, b("Content blocking", "Блокировка контента"), symbol = "shield") { blockingOptions() }
 
     section(b("Appearance", "Оформление"))
-    preference(parent, b("Theme", "Тема"), themeName(), "theme") { themeOptions() }
     preference(parent, b("Personalization", "Персонализация"), symbol = "sliders") { go("personalization") }
     settingToggle(b("Animations", "Анимации"), "animations", true, "motion")
     section(b("Tabs and navigation", "Вкладки и навигация"))

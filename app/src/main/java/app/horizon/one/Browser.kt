@@ -27,6 +27,8 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.ProfileStore
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -39,9 +41,18 @@ internal const val SAFE_BROWSING_ERROR = 2
 internal const val PAGE_ERROR = 3
 internal const val TIMEOUT_ERROR = 4
 
+internal fun desktopAgent(provider: String): String {
+    val version = Regex("""(?:Chrome|Chromium)/[0-9.]+""").find(provider)?.value
+    return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+        listOfNotNull(version, "Safari/537.36").joinToString(" ")
+}
+
 internal class Page(val id: String, val private: Boolean, var session: WebView) {
-    @Volatile var site = ""
-    @Volatile var sourceUrl = ""
+    data class Source(val url: String, val site: String)
+    @Volatile var source = Source("", "")
+    val sourceUrl get() = source.url
+    val site get() = source.site
+    var viewportScript: androidx.webkit.ScriptHandler? = null
     @Volatile var pausedSite: String? = null
     var inactiveSince = 0L
     var protected = false
@@ -52,11 +63,13 @@ internal class Page(val id: String, val private: Boolean, var session: WebView) 
     var documentId = 0L
     var styleGeneration = 0L
     var styledDocument = -1L
+    var pendingStyles: Any? = null
     var failure = 0
     var fullScreen = false
     var committedUrl: String? = null
     var lastRecorded = ""
     var desktop = false
+    var mobileHints: UserAgentMetadata? = null
     var crashed = false
     var custom: View? = null
     var customCallback: WebChromeClient.CustomViewCallback? = null
@@ -96,6 +109,7 @@ internal class Browser(private val host: MainActivity) {
             host.setting("filterExceptions", "").split(' ').mapNotNull(::siteName).toSet())
         if (blocking != previous) for (page in live.values.toList()) {
             if (page.crashed || page.site.isBlank()) continue
+            page.pendingStyles = null
             page.styleGeneration++
             page.styledDocument = -1L
             page.session.evaluateJavascript(
@@ -159,8 +173,11 @@ internal class Browser(private val host: MainActivity) {
         page.inactiveSince = 0
         if (!page.crashed && foreground) page.session.onResume()
         if (existing == null) {
+            if (item.extra == "desktop") applyLayout(page, true)
             page.restoreScroll = positions.remove(item.id) ?: 0
-            val restored = states.remove(item.id)?.let { page.session.restoreState(it) } != null
+            val restored = states.remove(item.id)?.let { saved ->
+                runCatching { page.session.restoreState(saved)?.currentItem != null }.getOrDefault(false)
+            } == true
             if (!restored && item.url.isNotEmpty()) page.session.loadUrl(item.url)
         }
         trim(liveLimit)
@@ -247,8 +264,15 @@ internal class Browser(private val host: MainActivity) {
 
     private fun closeView(page: Page) {
         cancelUpload(page)
+        page.pendingStyles = null
         live.remove(page.id)
-        if (!page.crashed) destroy(page.session)
+        if (!page.crashed) {
+            page.viewportScript?.remove()
+            page.viewportScript = null
+            page.session.webChromeClient = null
+            page.session.webViewClient = WebViewClient()
+            destroy(page.session)
+        }
     }
 
     private fun destroy(view: WebView) {
@@ -429,9 +453,9 @@ internal class Browser(private val host: MainActivity) {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
             if (request.isForMainFrame || request.url.scheme !in listOf("https", "http")) return null
             val config = blocking
-            val source = page.sourceUrl
-            val site = Uri.parse(source).host?.lowercase()?.trimEnd('.') ?: return null
-            if (!config.active(site, page.pausedSite) || !config.blocks(source, request)) return null
+            if (!config.ads && !config.trackers) return null
+            val source = page.source
+            if (!config.active(source.site, page.pausedSite) || !config.blocks(source.url, request)) return null
             return android.webkit.WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
                 mapOf("Cache-Control" to "no-store"), java.io.ByteArrayInputStream(ByteArray(0)))
         }
@@ -444,11 +468,13 @@ internal class Browser(private val host: MainActivity) {
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            if (page.crashed) return
             cancelUpload(page)
-            page.sourceUrl = Address.web(url).orEmpty()
-            page.site = Uri.parse(url).host?.lowercase()?.trimEnd('.').orEmpty()
+            val address = Address.web(url).orEmpty()
+            page.source = Page.Source(address, Uri.parse(address).host?.lowercase()?.trimEnd('.').orEmpty())
             if (page.pausedSite != page.site) page.pausedSite = null
             page.committedUrl = null
+            page.pendingStyles = null
             page.documentId++
             page.failure = 0
             page.progress = 1
@@ -456,7 +482,7 @@ internal class Browser(private val host: MainActivity) {
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-            if (view.url == url && origin(url) == origin(page.sourceUrl)) page.sourceUrl = url
+            if (view.url == url && url != page.sourceUrl && origin(url) == origin(page.sourceUrl)) page.source = page.source.copy(url = url)
             sync(page, url)
             if (!page.private && !isReload && page.progress == 100 && page.failure == 0 && Address.web(url) != null) host.record(page)
         }
@@ -464,6 +490,8 @@ internal class Browser(private val host: MainActivity) {
         override fun onPageCommitVisible(view: WebView, url: String) {
             if (view.url != url || page.crashed) return
             page.committedUrl = url
+            if (page.desktop && page.viewportScript == null && page.failure == 0)
+                view.evaluateJavascript(DESKTOP_VIEWPORT, null)
             if (page.failure == 0 && Address.web(url) != null) blocking.applyCosmetics(page, page.site)
         }
 
@@ -487,7 +515,10 @@ internal class Browser(private val host: MainActivity) {
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) fail(page, if (error.errorCode == WebViewClient.ERROR_TIMEOUT) TIMEOUT_ERROR else PAGE_ERROR)
+            if (!request.isForMainFrame || page.crashed || page.session !== view) return
+            val failed = request.url.toString()
+            if (page.sourceUrl.isNotEmpty() && failed != page.sourceUrl && failed != view.url) return
+            if (page.failure == 0) fail(page, if (error.errorCode == WebViewClient.ERROR_TIMEOUT) TIMEOUT_ERROR else PAGE_ERROR)
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
@@ -502,6 +533,7 @@ internal class Browser(private val host: MainActivity) {
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             if (page.session == view && !page.crashed) {
+                page.pendingStyles = null
                 page.crashed = true
                 page.failure = PAGE_ERROR
                 page.back = false
@@ -549,7 +581,9 @@ internal class Browser(private val host: MainActivity) {
             host.pageChanged(page)
         }
 
-        override fun onReceivedTitle(view: WebView, title: String?) = host.title(page, title.orEmpty())
+        override fun onReceivedTitle(view: WebView, title: String?) {
+            if (!page.crashed) host.title(page, title.orEmpty())
+        }
 
         override fun onReceivedIcon(view: WebView, icon: Bitmap) {
             val url = page.committedUrl ?: return
@@ -683,6 +717,7 @@ internal class Browser(private val host: MainActivity) {
         val address = Address.web(url) ?: return
         if (page.crashed) {
             val replacement = runCatching { create(page.id, page.private) }.getOrNull() ?: return
+            if (page.desktop) applyLayout(replacement, true)
             live[page.id] = replacement
             visible = replacement
             host.render()
@@ -694,14 +729,35 @@ internal class Browser(private val host: MainActivity) {
         }
     }
 
-    fun switchDesktop(page: Page) {
-        if (page.crashed) return
-        page.desktop = !page.desktop
+    private fun applyLayout(page: Page, desktop: Boolean) {
         val settings = page.session.settings
-        // Reset to the provider's current UA on return to mobile mode.
-        settings.userAgentString = if (page.desktop) {
-            WebSettings.getDefaultUserAgent(host).replace(" Mobile ", " ")
-        } else null
+        page.viewportScript?.remove()
+        page.viewportScript = if (desktop && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
+            WebViewCompat.addDocumentStartJavaScript(page.session, DESKTOP_VIEWPORT, setOf("*")) else null
+        settings.userAgentString = if (desktop) desktopAgent(WebSettings.getDefaultUserAgent(host)) else null
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+            if (desktop) page.mobileHints = WebSettingsCompat.getUserAgentMetadata(settings)
+            page.mobileHints?.let { original ->
+                val hints = if (!desktop) original else UserAgentMetadata.Builder(original)
+                    .setMobile(false).setPlatform("Linux").setPlatformVersion("")
+                    .setModel("").setArchitecture("x86").setBitness(64)
+                    .apply {
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS))
+                            setFormFactors(listOf("Desktop"))
+                    }.build()
+                WebSettingsCompat.setUserAgentMetadata(settings, hints)
+            }
+        }
+        page.desktop = desktop
+    }
+
+    fun switchDesktop(page: Page) {
+        if (page.crashed || page !== visible || page.id != host.active) return
+        val item = host.tab(page.id) ?: return
+        if (page.session.progress in 1..99) page.session.stopLoading()
+        applyLayout(page, !page.desktop)
+        host.put(item.copy(extra = if (page.desktop) "desktop" else ""), page.private)
+        if (page.failure != 0) retry(page, item.url)
+        else page.session.reload()
     }
 }
-

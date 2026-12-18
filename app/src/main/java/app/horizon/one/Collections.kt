@@ -85,7 +85,7 @@ internal fun MainActivity.tabList() {
                     interpolator = UI.ease
                 })
         }
-        populateTabs(results, items())
+        populateTabs(results, items(), moving)
     }
     labels.forEachIndexed { index, title ->
         val mode = index == 1
@@ -180,6 +180,7 @@ internal fun MainActivity.tabList() {
     if (currentFolder.isNotEmpty()) row(body, b("All folders", "Все папки"), symbol = "back") { currentFolder = ""; render() }
     search = filter(body, b("Search tabs", "Поиск вкладок")) { searchText = it; if (!modeChanged) refresh() }
     body.addView(results)
+    tabDrops(body, results)
     update()
     refresh()
     refreshTabs = {
@@ -191,7 +192,14 @@ internal fun MainActivity.tabList() {
     }
 }
 
-private fun MainActivity.populateTabs(target: LinearLayout, items: List<Entry>) {
+private fun MainActivity.populateTabs(target: LinearLayout, items: List<Entry>, moving: Boolean) {
+    val reusable = mutableMapOf<String, LinearLayout>()
+    fun collect(view: View) {
+        val binding = view.tag as? TabBinding
+        if (binding != null && view is LinearLayout) reusable[binding.entry.id] = view
+        else if (view is android.view.ViewGroup) for (i in 0 until view.childCount) collect(view.getChildAt(i))
+    }
+    if (moving) collect(target)
     target.removeAllViews()
     val folderRows = if (privateMode) emptyList() else list(TAB_FOLDER).sortedBy(Entry::order)
     val rows = items.sortedBy(Entry::order).filter { it.matches(searchText) && (currentFolder.isEmpty() || it.folder == currentFolder) }
@@ -223,6 +231,7 @@ private fun MainActivity.populateTabs(target: LinearLayout, items: List<Entry>) 
             background = focusSurface(colors.surface, dp(14).toFloat(), colors.ink)
             setPaddingRelative(dp(6), 0, 0, 0)
         }
+        group.transitionName = "drop-${folder.id}"
         group.minimumHeight = dp(58)
         group.addView(folderMark(), LinearLayout.LayoutParams(dp(36), dp(36)).apply {
             marginStart = dp(4)
@@ -233,19 +242,24 @@ private fun MainActivity.populateTabs(target: LinearLayout, items: List<Entry>) 
             ellipsize = android.text.TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         group.addView(label((totals[folder.id] ?: 0).toString(), 13f, colors.muted))
-        val contents = line(true)
+        val contents = android.widget.FrameLayout(this)
+        val cards = line(true)
+        contents.addView(cards, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         var populated = false
         var folding: android.animation.ValueAnimator? = null
         fun populate() {
             if (populated) return
             populated = true
-            tabCards(contents, children)
-            row(contents, b("New tab in folder", "Новая вкладка в папке"), symbol = "new") { newTab(folder = folder.id) }
+            tabCards(cards, children, reusable)
+            row(cards, b("New tab in folder", "Новая вкладка в папке"), symbol = "new") { newTab(folder = folder.id) }
         }
         val arrow = icon("down", b("Expand folder", "Развернуть папку")) {}
         fun setExpanded(expanded: Boolean, animateChange: Boolean) {
             if (expanded) collapsed.remove(folder.id) else collapsed.add(folder.id)
-            arrow.rotation = if (expanded) 0f else -90f
+            arrow.animate().cancel()
+            val angle = if (expanded) 0f else -90f
+            if (animateChange && animate()) arrow.animate().rotation(angle).setDuration(UI.control).setInterpolator(UI.ease).start()
+            else arrow.rotation = angle
             arrow.contentDescription = if (expanded) b("Collapse folder", "Свернуть папку") else b("Expand folder", "Развернуть папку")
             val from = if (contents.visibility == View.VISIBLE) {
                 contents.layoutParams.height.takeIf { it >= 0 } ?: contents.height
@@ -255,6 +269,8 @@ private fun MainActivity.populateTabs(target: LinearLayout, items: List<Entry>) 
             folding = null
             if (expanded) populate()
             fun finish() {
+                cards.layoutParams.height = WRAP_CONTENT
+                contents.alpha = 1f
                 contents.layoutParams = contents.layoutParams.apply { height = WRAP_CONTENT }
                 contents.visibility = if (expanded) View.VISIBLE else View.GONE
             }
@@ -263,16 +279,24 @@ private fun MainActivity.populateTabs(target: LinearLayout, items: List<Entry>) 
                 return
             }
             val to = if (expanded) {
-                contents.measure(View.MeasureSpec.makeMeasureSpec(target.width, View.MeasureSpec.EXACTLY),
+                cards.measure(View.MeasureSpec.makeMeasureSpec(target.width, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
-                contents.measuredHeight
+                cards.measuredHeight
             } else 0
+            val fullHeight = maxOf(from, to, cards.measuredHeight, 1)
+            cards.layoutParams.height = fullHeight
             contents.visibility = View.VISIBLE
             contents.clipChildren = true
             folding = android.animation.ValueAnimator.ofInt(from, to).apply {
                 duration = UI.control
                 interpolator = UI.ease
-                addUpdateListener { contents.layoutParams = contents.layoutParams.apply { height = it.animatedValue as Int } }
+                val full = fullHeight
+                addUpdateListener {
+                    val height = it.animatedValue as Int
+                    contents.alpha = .35f + .65f * height / full
+                    contents.layoutParams.height = height
+                    contents.requestLayout()
+                }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: android.animation.Animator) { folding = null; finish() }
                 })
@@ -308,20 +332,33 @@ private fun MainActivity.populateTabs(target: LinearLayout, items: List<Entry>) 
             addText(target, b("Other tabs", "Другие вкладки"), 13f, muted = true, bold = true)
             spacer(target, 8)
         }
-        tabCards(target, unfiled)
+        tabCards(target, unfiled, reusable)
+    }
+    reusable.clear()
+}
+
+private fun MainActivity.tabCards(parent: LinearLayout, items: List<Entry>, reusable: MutableMap<String, LinearLayout>) {
+    val compact = setting("tabLayout", "grid") == "list"
+    val columns = if (compact || resources.configuration.screenWidthDp < 320) 1 else 2
+    grid(parent, items, columns, gap = 10) { item ->
+        val cached = reusable.remove(item.id)
+        val binding = cached?.tag as? TabBinding
+        if (cached != null && binding != null && binding.current == (active == item.id) &&
+            binding.entry.copy(order = item.order) == item) {
+            (cached.parent as? android.view.ViewGroup)?.removeView(cached)
+            cached.animate().cancel()
+            cached.translationX = 0f
+            cached.translationY = 0f
+            cached.alpha = 1f
+            cached
+        } else tabCard(item, compact)
     }
 }
 
-private fun MainActivity.tabCards(parent: LinearLayout, items: List<Entry>) {
-    val compact = setting("tabLayout", "grid") == "list"
-    val columns = if (compact || resources.configuration.screenWidthDp < 320) 1 else 2
-    grid(parent, items, columns, gap = 10) { item -> tabCard(item, compact) }
-}
-
-private class TabBinding(val update: () -> Unit)
+private class TabBinding(val entry: Entry, val current: Boolean, val update: () -> Unit)
 
 private fun MainActivity.tabCard(item: Entry, compact: Boolean): LinearLayout {
-    val private = privates.any { it.id == item.id }
+    val private = privateMode
     val chosen = item.id in selected
     val title = name(item)
     fun open() {
@@ -356,13 +393,17 @@ private fun MainActivity.tabCard(item: Entry, compact: Boolean): LinearLayout {
         setPadding(dp(8), 0, dp(8), dp(if (compact) 0 else 4))
         isSelected = current || chosen
         setOnClickListener { open() }
-        setOnLongClickListener {
-            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            anchorMenu(this)
-            actions()
-            true
-        }
     }
+    dragTab(card, item) { anchorMenu(card); actions() }
+    card.setAccessibilityDelegate(object : View.AccessibilityDelegate() {
+        override fun performAccessibilityAction(host: View, action: Int, args: android.os.Bundle?): Boolean {
+            if (action == android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK) {
+                actions()
+                return true
+            }
+            return super.performAccessibilityAction(host, action, args)
+        }
+    })
     val header = line()
     val favicon = if (private) Symbol(this, "lock", colors.privateTint, opticalSize = 17) else siteIconView(item.url, 24)
     header.addView(favicon, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(7) })
@@ -381,7 +422,7 @@ private fun MainActivity.tabCard(item: Entry, compact: Boolean): LinearLayout {
             closeTab(item.id)
         }
     }
-    card.tag = TabBinding {
+    card.tag = TabBinding(item, current) {
         val checked = item.id in selected
         card.isSelected = current || checked
         card.background = focusSurface(if (checked || current) colors.selected else colors.surface,
@@ -395,6 +436,7 @@ private fun MainActivity.tabCard(item: Entry, compact: Boolean): LinearLayout {
     if (!compact) {
         val image = if (private) null else previews[item.id]
         val preview = android.widget.FrameLayout(this).apply {
+            transitionName = "preview-${item.id}"
             background = shape(colors.raised, dp(10).toFloat())
             clipToOutline = true
         }
@@ -668,8 +710,14 @@ internal fun MainActivity.historyList() {
         minimumHeight = dp(UI.touch)
         addView(header, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
-    parent.addView(headerSlot)
-    spacer(parent, 8)
+    val layout = line(true)
+    pane.removeView(scroll)
+    pane.addView(layout, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+    layout.addView(headerSlot, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+        setMargins(dp(UI.gutter), dp(16), dp(UI.gutter), dp(8))
+    })
+    parent.setPadding(parent.paddingLeft, 0, parent.paddingRight, parent.paddingBottom)
+    layout.addView(scroll, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     val list = line(true)
     val selection = linkedSetOf<Long>()
     val rows = linkedMapOf<Long, View>()
@@ -677,7 +725,8 @@ internal fun MainActivity.historyList() {
         background = shape(colors.surface, dp(14).toFloat())
         visibility = View.GONE
     }
-    val count = label("", 14f, bold = true).apply { setPaddingRelative(dp(12), 0, 0, 0) }
+    toolbar.addView(icon("close", b("Cancel selection", "Отменить выбор"), opticalSize = 21) { cancelHistorySelection?.invoke() })
+    val count = label("", 16f, bold = true)
     toolbar.addView(count, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
     var cursor: Long? = null
     var group = ""
@@ -692,16 +741,24 @@ internal fun MainActivity.historyList() {
         rows[id]?.apply {
             isSelected = id in selection
             val card = this as LinearLayout
-            val options = card.getChildAt(2)
-            options.visibility = if (selecting) View.INVISIBLE else View.VISIBLE
-            if (card.childCount == 3) {
-                card.addView(Symbol(context, "check", colors.accent), LinearLayout.LayoutParams(dp(48), dp(48)))
+            val controls = card.getChildAt(2) as android.widget.FrameLayout
+            controls.getChildAt(0).visibility = if (selecting) View.GONE else View.VISIBLE
+            if (selecting && controls.childCount == 1) {
+                val marker = android.widget.FrameLayout(context)
+                marker.addView(Symbol(context, "check", colors.onAccent, opticalSize = 16))
+                controls.addView(marker,
+                    android.widget.FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
             }
-            card.getChildAt(3).visibility = if (isSelected) View.VISIBLE else View.GONE
-            if (isSelected) options.visibility = View.GONE
-            background = if (isSelected) android.graphics.drawable.InsetDrawable(
-                shape(colors.selected, dp(10).toFloat()), 0, dp(2), 0, dp(2))
-            else focusSurface(android.graphics.Color.TRANSPARENT, dp(10).toFloat(), colors.ink)
+            if (controls.childCount > 1) controls.getChildAt(1).apply {
+                visibility = if (selecting) View.VISIBLE else View.GONE
+                if (selecting) {
+                    background = if (card.isSelected) shape(colors.accent, dp(11).toFloat())
+                        else shape(0, dp(11).toFloat(), colors.muted)
+                    alpha = if (card.isSelected) 1f else .48f
+                    (this as android.widget.FrameLayout).getChildAt(0).visibility = if (card.isSelected) View.VISIBLE else View.INVISIBLE
+                }
+            }
+            background = focusSurface(if (isSelected) colors.selected else 0, dp(15).toFloat(), colors.ink)
         }
     }
     fun refreshSelection() {
@@ -751,8 +808,37 @@ internal fun MainActivity.historyList() {
         scroll.removeCallbacks(edgeScroll)
         scroll.requestDisallowInterceptTouchEvent(false)
     }
-    fun load(reset: Boolean) {
+    val pending = mutableListOf<Visit>()
+    val undo = line().apply {
+        setPadding(dp(12), dp(3), dp(6), dp(3))
+        background = shape(colors.raised, dp(18).toFloat(), colors.line)
+        elevation = dp(3).toFloat()
+        visibility = View.GONE
+    }
+    val message = label("", 14f)
+    undo.addView(message, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+    pane.addView(undo, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, android.view.Gravity.BOTTOM).apply {
+        setMargins(dp(14), 0, dp(14), dp(14))
+    })
+    val dismiss = Runnable {
+        pending.clear()
+        undo.visibility = View.GONE
+    }
+    val dates = mutableMapOf<Long, String>()
+    val headings = mutableMapOf<String, View>()
+    var generation = 0
+    var append: (() -> Unit)? = null
+    scroll.setOnScrollChangeListener { _, _, y, _, _ ->
+        if (y + scroll.height + dp(260) >= parent.height) append?.invoke()
+    }
+    fun load(reset: Boolean, size: Int = 60, position: Int = 0) {
         if (reset) {
+            append = null
+            generation++
+            undo.removeCallbacks(dismiss)
+            dismiss.run()
+            dates.clear()
+            headings.clear()
             finishDrag()
             cursor = null
             group = ""
@@ -761,28 +847,66 @@ internal fun MainActivity.historyList() {
         }
         val token = ++request
         val locale = if (b("en", "ru") == "ru") Locale.forLanguageTag("ru") else Locale.ENGLISH
-        val dateFormat = DateFormat.getDateInstance(DateFormat.LONG, locale)
-        val timeFormat = android.text.format.DateFormat.getTimeFormat(this)
         val query = searchText
         val before = cursor
-        db({ store.visits(query, before, 60) }) apply@ { entries ->
+        more?.isEnabled = false
+        db({
+            val dateFormat = DateFormat.getDateInstance(DateFormat.LONG, locale)
+            val timeFormat = android.text.format.DateFormat.getTimeFormat(applicationContext)
+            store.visits(query, before, size).map { visit ->
+                val time = Date(visit.date)
+                Triple(visit, dateFormat.format(time), displayAddress(visit.url) + " · " + timeFormat.format(time))
+            }
+        }) apply@ { entries ->
             if (token != request || !list.isAttachedToWindow) return@apply
             more?.let(list::removeView)
+            more = null
             if (entries.isEmpty() && reset) empty(list,
                 if (query.isBlank()) b("No browsing history", "История пока пуста") else b("No matching visits", "Нет подходящих посещений"),
                 if (query.isBlank()) b("Visited pages appear here when history is enabled.", "Когда история включена, здесь появятся посещённые страницы.") else "",
                 "history")
-            entries.forEach { visit ->
-                val date = dateFormat.format(Date(visit.date))
-                if (date != group) { group = date; spacer(list, 8); addText(list, date, 14f, muted = true, bold = true); spacer(list, 7) }
+            var offset = 0
+            fun addVisit(visit: Visit, date: String, subtitle: String) {
+                if (date != group) {
+                    group = date
+                    headings[date] = addText(list, date, 14f, muted = true, bold = true).apply {
+                        setPadding(dp(10), dp(14), dp(10), dp(6))
+                    }
+                }
+                dates[visit.id] = date
                 val title = pageLabel(visit.title, visit.url)
-                val card = row(list, title, displayAddress(visit.url) + " · " + timeFormat.format(Date(visit.date)), favicon = visit.url, menu = {
+                val frame = VisitFrame(this)
+                list.addView(frame, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    topMargin = dp(2)
+                    bottomMargin = dp(2)
+                })
+                val card = line().apply {
+                    minimumHeight = dp(64)
+                    setPadding(dp(12), dp(9), 0, dp(9))
+                }
+                frame.addView(card, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                card.addView(siteIconView(visit.url), LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(12) })
+                val text = line(true)
+                text.addView(label(title, 15f, bold = true).apply {
+                    maxLines = 2
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                text.addView(label(subtitle, 13f, colors.muted).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                    setPadding(0, dp(4), 0, 0)
+                })
+                card.addView(text, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                val controls = android.widget.FrameLayout(this)
+                card.addView(controls, LinearLayout.LayoutParams(dp(48), dp(48)))
+                controls.addView(icon("more", b("Options", "Действия")) {
                     if (selecting) toggle(visit.id)
                     else contextActions(title, listOf(
                         MenuAction(b("Open in new tab", "Открыть в новой вкладке"), "new") { newTab(visit.url, private = false) },
                         MenuAction(b("Delete visit", "Удалить посещение"), "trash", danger = true) { db({ store.deleteVisits(setOf(visit.id)) }) { load(true) } }
                     ))
-                }) {
+                })
+                card.setOnClickListener {
                     if (selecting) toggle(visit.id)
                     else { privateMode = false; navigate(visit.url) }
                 }
@@ -797,7 +921,34 @@ internal fun MainActivity.historyList() {
                     refreshSelection()
                     true
                 }
+                val batch = generation
+                val swipe = HistorySwipe(this) {
+                    if (batch == generation && list.isAttachedToWindow && !selecting && rows.remove(visit.id) != null) {
+                        db({ store.deleteVisits(setOf(visit.id)) })
+                        if (animate()) android.transition.TransitionManager.beginDelayedTransition(list,
+                            android.transition.ChangeBounds().apply { duration = UI.control; interpolator = UI.ease })
+                        list.removeView(frame)
+                        dates.remove(visit.id)
+                        if (date !in dates.values) {
+                            headings.remove(date)?.let(list::removeView)
+                            if (date == group) group = ""
+                        }
+                        if (rows.size < scroll.height / dp(64) + 4) append?.invoke()
+                        if (rows.isEmpty() && more?.parent != list)
+                            empty(list, b("No visits", "Нет посещений"), "", "history")
+                        pending.add(visit)
+                        message.text = b("Removed: ${pending.size}", "Удалено: ${pending.size}")
+                        undo.visibility = View.VISIBLE
+                        undo.removeCallbacks(dismiss)
+                        undo.postDelayed(dismiss, 4500)
+                    } else {
+                        frame.reveal(0f)
+                        card.translationX = 0f
+                        card.isEnabled = true
+                    }
+                }
                 card.setOnTouchListener { view, event ->
+                    if (swipe.touch(card, event, !selecting && drag == null)) return@setOnTouchListener true
                     if (drag == null) return@setOnTouchListener false
                     when (event.actionMasked) {
                         android.view.MotionEvent.ACTION_MOVE -> {
@@ -827,13 +978,34 @@ internal fun MainActivity.historyList() {
                     }
                 }
             }
-            if (entries.size == 60) {
-                cursor = entries.last().id
-                more = button(b("Load more", "Показать ещё")) { load(false) }.also { list.addView(it) }
+            fun renderBatch(restore: Int = 0) {
+                val limit = minOf(entries.size, offset + maxOf(10, (scroll.height + restore) / dp(64) + 4))
+                while (offset < limit) {
+                    val (visit, date, subtitle) = entries[offset++]
+                    addVisit(visit, date, subtitle)
+                }
+                append = if (offset < entries.size) ({ renderBatch() }) else null
+                if (append == null && entries.size == size) {
+                    cursor = entries.last().first.id
+                    more = button(b("Load more", "Показать ещё")) { load(false) }.also { list.addView(it) }
+                }
             }
+            renderBatch(position)
+            if (position > 0) list.post { scroll.scrollTo(0, position) }
         }
     }
-    toolbar.addView(icon("check", b("Select all visits", "Выбрать все посещения")) {
+    undo.addView(button(b("Undo", "Отменить")) {
+        val visits = pending.toList()
+        val position = scroll.scrollY
+        undo.removeCallbacks(dismiss)
+        dismiss.run()
+        if (visits.isNotEmpty()) {
+            db({ store.undoVisits(visits) })
+            cancelSelection()
+            load(true, maxOf(60, rows.size + visits.size), position)
+        }
+    })
+    toolbar.addView(icon("selectVisits", b("Select all visits", "Выбрать все посещения")) {
         val query = searchText
         db({ store.visitIds(query) }) { ids ->
             if (selecting && query == searchText && list.isAttachedToWindow) {
@@ -848,7 +1020,6 @@ internal fun MainActivity.historyList() {
             db({ store.deleteVisits(ids) }) { cancelSelection(); load(true) }
         }
     })
-    toolbar.addView(icon("close", b("Cancel selection", "Отменить выбор")) { cancelSelection() })
     header.addView(icon("more", b("History actions", "Действия с историей")) {
         contextActions(b("History", "История"), listOf(
             MenuAction(b("Select visits", "Выбрать посещения"), "check") {
@@ -870,7 +1041,7 @@ internal fun MainActivity.historyList() {
     parent.addView(list)
     list.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) = Unit
-        override fun onViewDetachedFromWindow(v: View) { finishDrag() }
+        override fun onViewDetachedFromWindow(v: View) { append = null; undo.removeCallbacks(dismiss); dismiss.run(); finishDrag() }
     })
     list.post { load(true) }
 }

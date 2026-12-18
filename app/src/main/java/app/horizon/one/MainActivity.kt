@@ -66,7 +66,7 @@ internal class MainActivity : Activity() {
     internal lateinit var colors: Palette
     private var progress: LoadLine? = null
     private var errorView: View? = null
-    private var controlsSnapshot: List<Any?> = emptyList()
+    private var controlsSnapshot = -1L
     private var addressOverlay: View? = null
     private val navigationTrail = ArrayDeque<String>()
     private val primaryScreens = listOf("home", "tabs", "saved")
@@ -74,6 +74,7 @@ internal class MainActivity : Activity() {
     private var stage: FrameLayout? = null
     private var primaryDock: Dock? = null
     private var dockPrivate = false
+    private var dockKeys = emptyList<String>()
     private var menuAnchor: View? = null
     internal val settingValues = mutableMapOf<String, TextView>()
     private var engineIndicator: FrameLayout? = null
@@ -120,7 +121,7 @@ internal class MainActivity : Activity() {
                 if (link != null && newTab(link, private = false)) return@reload
                 val restored = setting("active", "")
                 val route = savedInstanceState?.getString("screen")
-                if (route in setOf("home", "tabs", "saved", "settings", "personalization", "about", "downloads", "history")) {
+                if (route in setOf("home", "tabs", "saved", "settings", "personalization", "navigation", "about", "downloads", "history")) {
                     screen = requireNotNull(route)
                     active = restored.takeIf { tab(it) != null }
                     currentFolder = savedInstanceState?.getString("folder").orEmpty()
@@ -209,6 +210,7 @@ internal class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        pageMotion.cancel()
         primaryDock?.motion?.cancel()
         controlMotion?.cancel()
         if (privates.isNotEmpty()) clearPrivateUploads()
@@ -266,7 +268,8 @@ internal class MainActivity : Activity() {
         }
         else if (screen == "home") finish()
         else if (screen == "web" && privateMode) go("tabs", remember = false)
-        else if (screen != "web" && active?.let(::tab)?.url?.isNotEmpty() == true && screen != "tabs") openTab(active!!, returning = true)
+        else if (screen != "web" && active?.let(::tab)?.url?.isNotEmpty() == true &&
+            (screen != "tabs" || privates.any { it.id == active } == privateMode)) openTab(active!!, returning = true)
         else go("home", remember = false)
     }
 
@@ -446,7 +449,7 @@ internal class MainActivity : Activity() {
             motionDirection = if (screen in primaryScreens && target in primaryScreens) {
                 (primaryScreens.indexOf(target) - primaryScreens.indexOf(screen)).compareTo(0)
             } else if (remember) 1 else -1
-            if (screen == "web") browser.visible?.let { page ->
+            if (screen == "web" && target == "tabs" && setting("tabLayout", "grid") != "list") browser.visible?.let { page ->
                 if (!page.crashed && page.failure == 0 && page.progress == 100) previews.capture(page, pane)
             }
             selected.clear()
@@ -462,7 +465,6 @@ internal class MainActivity : Activity() {
     internal fun location(page: Page, url: String) {
         val current = tab(page.id) ?: return
         if (current.url != url) put(current.copy(url = url, title = ""), page.private)
-        pageChanged(page)
     }
 
     internal fun title(page: Page, title: String) {
@@ -503,7 +505,21 @@ internal class MainActivity : Activity() {
         engineIndicator = null
         controlMotion?.cancel()
         controlMotion = null
+        pageMotion.cancel()
+        errorView = null
+        progress = null
         val previous = renderedScreen
+        val enteringGrid = previous == "web" && screen == "tabs"
+        val opening = previous == "tabs" && screen == "web"
+        val motionId = active?.takeIf { transition && !privateMode && (enteringGrid || opening) && animate() && ::pane.isInitialized }
+        val image = motionId?.let { previews[it] }
+        val source = when {
+            motionId == null -> null
+            opening && browser.get(motionId) == null -> null
+            opening -> pane.findPreview(motionId)?.takeIf { it.isShown && it.getLocalVisibleRect(android.graphics.Rect()) }?.let(::boundsOf)
+            image != null -> boundsOf(pane)
+            else -> null
+        }
         val scrollOffset = screenScroll?.scrollY?.takeIf { previous == screen } ?: 0
         val oldPane = if (::pane.isInitialized) pane else null
         val nextColors = Palette.forTheme(dark())
@@ -565,6 +581,7 @@ internal class MainActivity : Activity() {
             "history" -> historyList()
             "downloads" -> downloads.render()
             "personalization" -> personalization()
+            "navigation" -> navigationEditor()
             "settings" -> settings()
             "about" -> about()
         }
@@ -572,7 +589,21 @@ internal class MainActivity : Activity() {
         root.requestApplyInsets()
         if (scrollOffset > 0) screenScroll?.scrollTo(0, scrollOffset)
         if (scrollOffset > 0) screenScroll?.let { view -> view.doOnLayout { view.scrollTo(0, scrollOffset) } }
-        if (transition && animate() && !reuseSettings) {
+        if (source != null && motionId != null && (opening || image != null && pane.findPreview(motionId) != null)) {
+            val container = pane
+            root.doOnPreDraw {
+                if (pane !== container || active != motionId || privateMode || isDestroyed) return@doOnPreDraw
+                val dest = if (opening) pane else pane.findPreview(motionId) ?: return@doOnPreDraw
+                if (enteringGrid) {
+                    val area = boundsOf(dest)
+                    val bottom = root.height - dp(UI.navigation + 40)
+                    if (area.bottom > bottom) screenScroll?.scrollBy(0, area.bottom - bottom)
+                }
+                if (opening) {
+                    if (browser.visible?.failure == 0 && !immersive) pageMotion.expand(container, source, boundsOf(container))
+                } else if (image != null) pageMotion.shrink(this, image, source, boundsOf(dest))
+            }
+        } else if (transition && animate() && !reuseSettings) {
             val direction = motionDirection * if (root.layoutDirection == View.LAYOUT_DIRECTION_RTL) -1 else 1
             pane.translationX = dp(if (outgoing == null) 22 else 31).toFloat() * direction
             pane.animate().translationX(0f).setDuration(UI.screen).setInterpolator(UI.ease).start()
@@ -860,27 +891,52 @@ internal class MainActivity : Activity() {
         updatePrimaryDock()
     }
 
+    private fun navigationAction(key: String): DockAction {
+        val page = browser.visible
+        val enabled = when (key) {
+            "back" -> page?.back == true
+            "forward" -> page?.forward == true
+            else -> true
+        }
+        val count = if (privateMode) privates.size else list(TAB).size
+        return DockAction(actionIcon(key), actionName(key) + if (key == "tabs") " · $count" else "", enabled) {
+            when (key) {
+                "home" -> if (screen != "home" || privateMode) defaultHome()
+                "new" -> newTab()
+                "private" -> newTab(private = true)
+                "download" -> go("downloads")
+                "search" -> addressSheet(active?.let(::tab)?.url.orEmpty())
+                "back" -> page?.session?.goBack()
+                "forward" -> page?.session?.goForward()
+                else -> if (screen != key) go(key)
+            }
+        }
+    }
+
     private fun updatePrimaryDock() {
-        if (primaryDock == null || dockPrivate != privateMode) {
+        val keys = buttons(LayoutScope.HOME)
+        if (primaryDock == null || dockPrivate != privateMode || dockKeys != keys) {
+            dockKeys = keys
             primaryDock?.motion?.cancel()
             dockPrivate = privateMode
             chrome.removeAllViews()
-            primaryDock = dock(listOf(
-                DockAction("home", b("Home", "Главная")) { if (screen != "home" || privateMode) defaultHome() },
-                DockAction("new", b("New tab", "Новая вкладка")) { newTab() },
-                DockAction("tabs", b("Tabs", "Вкладки")) { if (screen != "tabs") go("tabs") },
-                DockAction("saved", b("Bookmarks", "Закладки")) { if (screen != "saved") go("saved") }
-            ), stage, true).also { chrome.addView(it.frame) }
+            primaryDock = dock(keys.map(::navigationAction), stage, true)
+                .also { chrome.addView(it.frame) }
         }
         val dock = requireNotNull(primaryDock)
-        val index = when (screen) { "home" -> 0; "tabs" -> 2; else -> 3 }
-        updateDockCount(dock)
+        val index = keys.indexOf(screen)
+        updateDockCount(dock, keys.indexOf("tabs"))
         dock.backdrops.forEach(GlassBackdrop::refresh)
         if (index == dock.selection) return
         dock.selection = index
         for (i in 0 until dock.bar.childCount) dock.bar.getChildAt(i).isSelected = i == index
         dock.motion?.cancel()
         val marker = requireNotNull(dock.marker)
+        if (index < 0) {
+            marker.visibility = View.INVISIBLE
+            dock.position = null
+            return
+        }
         dock.bar.doOnLayout {
             if (index != dock.selection) return@doOnLayout
             fun center(i: Int) = dock.bar.getChildAt(i).let { it.left + it.width / 2f }
@@ -936,6 +992,14 @@ internal class MainActivity : Activity() {
     private fun home() {
         val body = scroll()
         if (!privateMode) bindWallpaper(pane)
+        val bottom = bottomSearch()
+        if (bottom) {
+            val scroller = body.parent as View
+            scroller.layoutParams = FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT).apply {
+                bottomMargin = dp(UI.navigation + UI.search + 32)
+            }
+            pane.addView(bottomSearchView(false), bottomSearchParams())
+        }
         populateHome(body, homeLayout(), resources.configuration.screenWidthDp, resources.configuration.screenHeightDp)
     }
 
@@ -949,10 +1013,13 @@ internal class MainActivity : Activity() {
             body.gravity = Gravity.CENTER_VERTICAL
             body.setPadding(dp(UI.gutter), dp(8), dp(UI.gutter), dp(UI.navigation + 34))
         }
+        if (bottomSearch()) {
+            body.setPadding(dp(UI.gutter), dp(16), dp(UI.gutter), dp(12))
+        }
         if (privateHome || layout.name && layout.slogan) {
             if (!centered) spacer(body, if (tall) 48 else 20)
             hero(body, false, privateHome)
-            spacer(body, 29)
+            if (!bottomSearch()) spacer(body, 29)
         } else {
             if (!centered) spacer(body, if (tall) 48 else 20)
             val logoWidth = if (minimal && heightDp >= 480) 76 else if (heightDp < 420) 48 else 64
@@ -964,10 +1031,10 @@ internal class MainActivity : Activity() {
                 if (layout.name) addText(body, "Horizon One", 28f, bold = true).gravity = Gravity.CENTER
                 else addText(body, "Beyond the ordinary.", 14f, muted = true).gravity = Gravity.CENTER
             }
-            spacer(body, if (heightDp < 420) 18 else if (minimal) 30 else 24)
+            if (!bottomSearch()) spacer(body, if (heightDp < 420) 18 else if (minimal) 30 else 24)
         }
-        searchPill(body, preview)
-        if (minimal) body.getChildAt(body.childCount - 1).apply {
+        if (!bottomSearch()) searchPill(body, preview)
+        if (minimal && !bottomSearch()) body.getChildAt(body.childCount - 1).apply {
             layoutParams = LinearLayout.LayoutParams(dp((widthDp - 52).coerceIn(1, 460)), WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
@@ -1068,6 +1135,16 @@ internal class MainActivity : Activity() {
         }
     }
 
+    internal fun bottomSearch() = setting("home.position", "top") == "bottom"
+
+    internal fun bottomSearchParams() = FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
+        bottomMargin = dp(UI.navigation + 24)
+        marginStart = dp(UI.gutter)
+        marginEnd = dp(UI.gutter)
+    }
+
+    internal fun bottomSearchView(preview: Boolean) = line(true).also { searchPill(it, preview) }
+
     private fun searchPill(body: LinearLayout, preview: Boolean) {
         val search = line().apply {
             setPadding(dp(6), 0, dp(3), 0)
@@ -1076,7 +1153,10 @@ internal class MainActivity : Activity() {
             setOnClickListener { addressSheet("") }
         }
         search.addView(Symbol(this, "search", colors.muted), LinearLayout.LayoutParams(dp(41), dp(48)))
-        search.addView(label(b("Search or enter address", "Поиск или адрес"), 15f, colors.muted), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        search.addView(label(b("Search or enter address", "Поиск или адрес"), 15f, colors.muted).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val indicator = FrameLayout(this).apply {
             background = focusSurface(Color.TRANSPARENT, dp(15).toFloat(), colors.ink)
             setOnClickListener { engineOptions() }
@@ -1279,6 +1359,7 @@ internal class MainActivity : Activity() {
     private var screenScroll: ScrollView? = null
     private var renderedScreen: String? = null
     internal val previews = TabPreviews()
+    private val pageMotion = PageMotion()
     internal var updateTabSelection: (() -> Unit)? = null
     internal var refreshTabs: (() -> Unit)? = null
 
@@ -1314,7 +1395,7 @@ internal class MainActivity : Activity() {
             pane.clipToOutline = !immersive
             pane.addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         }
-        controlsSnapshot = emptyList()
+        controlsSnapshot = -1L
         chromeHidden = false
         updateWeb()
     }
@@ -1326,28 +1407,23 @@ internal class MainActivity : Activity() {
 
     private fun updateWeb() {
         if (screen != "web" || isDestroyed) return
-        val item = active?.let(::tab) ?: return
         val page = browser.visible ?: return
-        val snapshot = listOf(page.back, page.forward, privateMode, list(TAB).size, privates.size)
+        if (page.id != active) return
+        val count = if (privateMode) privates.size else list(TAB).size
+        val snapshot = (count.toLong() shl 3) or (if (page.back) 1L else 0L) or
+            (if (page.forward) 2L else 0L) or (if (privateMode) 4L else 0L)
         if (snapshot != controlsSnapshot && !immersive) {
             controlsSnapshot = snapshot
             chrome.removeAllViews()
-            val amount = if (privateMode) privates.size else list(TAB).size
-            val controls = dock(listOf(
-                DockAction("back", b("Back", "Назад"), page.back) { page.session.goBack() },
-                DockAction("forward", b("Forward", "Вперёд"), page.forward) { page.session.goForward() },
-                DockAction("search", b("Search or edit address", "Поиск или изменение адреса")) {
-                    addressSheet(tab(page.id)?.url.orEmpty())
-                },
-                DockAction("new", b("New tab", "Новая вкладка")) { newTab() },
-                DockAction("tabs", b("Tabs", "Вкладки") + " · $amount") { go("tabs") }
-            ), null, false)
-            updateDockCount(controls, 4)
-            controls.bar.getChildAt(2).setOnLongClickListener { pageInfo(page); true }
+            val keys = buttons(LayoutScope.WEB)
+            val controls = dock(keys.map(::navigationAction), null, false)
+            updateDockCount(controls, keys.indexOf("tabs"))
+            val search = keys.indexOf("search")
+            if (search >= 0) controls.bar.getChildAt(search).setOnLongClickListener { pageInfo(page); true }
             progress = LoadLine(this)
             chrome.setBackgroundColor(if (privateMode) androidx.core.graphics.ColorUtils.blendARGB(
                 colors.surface, colors.privateTint, .16f) else colors.surface)
-            if (privateMode) controls.bar.getChildAt(2).contentDescription =
+            if (privateMode && search >= 0) controls.bar.getChildAt(search).contentDescription =
                 b("Private search or address", "Приватный поиск или адрес")
             chrome.addView(progress, LinearLayout.LayoutParams(MATCH_PARENT, dp(2)).apply {
                 leftMargin = dp(8)
@@ -1358,6 +1434,7 @@ internal class MainActivity : Activity() {
         if (page.progress < 100 || page.failure != 0) revealControls()
         progress?.update(page.progress, page.failure != 0)
         if (page.failure != 0 && errorView?.parent != pane) {
+            val item = tab(page.id) ?: return
             val error = line(true).apply {
                 gravity = Gravity.CENTER
                 setBackgroundColor(colors.bg)
@@ -1467,7 +1544,7 @@ internal class MainActivity : Activity() {
             controller.show(bars)
             chrome.visibility = View.VISIBLE
             moveControls(false)
-            controlsSnapshot = emptyList()
+            controlsSnapshot = -1L
             updateWeb()
         }
         root.requestApplyInsets()
@@ -1691,8 +1768,12 @@ internal class MainActivity : Activity() {
             go("web")
             browser.visible?.lastRecorded = ""
         } else {
-            go("web")
-            browser.retry(live, url)
+            if (screen != "web" || browser.visible !== live) go("web")
+            if (browser.visible === live) {
+                pageMotion.cancel()
+                revealControls()
+                browser.retry(live, url)
+            }
         }
     }
 
@@ -1724,23 +1805,32 @@ internal class MainActivity : Activity() {
             actions += Triple("share", b("Share link", "Поделиться ссылкой")) { shareText(item.url) }
             if (!privateMode) actions += Triple("shortcut", b("Add shortcut", "Добавить ярлык")) { addPageShortcut(item) }
             if (!privateMode) actions += Triple("saved", b("Add bookmark", "Добавить закладку")) { editBookmark(null, item) }
-            actions += Triple("desktop", b("Desktop layout", "Разметка для ПК")) { browser.switchDesktop(page) }
+            if (!page.crashed) {
+                val layout = if (page.desktop) b("Mobile layout", "Мобильная версия") else b("Desktop layout", "Версия для ПК")
+                actions += Triple("desktop", layout) { browser.switchDesktop(page) }
+            }
             if (!privateMode) actions += Triple("popup", b("Open in another browser", "Открыть в другом браузере")) { openExternalBrowser(item.url) }
         }
-        if (screen != "home" || privateMode) actions += Triple("home", b("Home", "Главная")) { defaultHome() }
+        val scope = if (screen == "web") LayoutScope.WEB else LayoutScope.HOME
+        val keys = buttons(scope)
+        if ("home" !in keys && (screen != "home" || privateMode)) actions += Triple("home", b("Home", "Главная")) { defaultHome() }
         if (privates.isNotEmpty()) actions += Triple("shield", b("End private session", "Завершить приватный сеанс")) {
             confirm(b("Close all private tabs?", "Закрыть все приватные вкладки?"), "") {
                 endIncognito()
             }
         }
-        if (screen != "saved") actions += Triple("saved", b("Bookmarks", "Закладки")) { go("saved") }
-        if (screen == "home" && !privateMode) actions += Triple("sliders", b("Personalization", "Персонализация")) { go("personalization") }
-        actions += Triple("settings", b("Settings", "Настройки")) { go("settings") }
-        val quick = listOf(
-            MenuAction(b("New private tab", "Новая приватная вкладка"), "lock", 0) { newTab(private = true) },
-            MenuAction(b("History", "История"), "history", 0) { go("history") },
-            MenuAction(b("Downloads", "Загрузки"), "download", 0) { go("downloads") }
-        )
+        if ("saved" !in keys && screen != "saved") actions += Triple("saved", b("Bookmarks", "Закладки")) { go("saved") }
+        if (scope == LayoutScope.HOME) actions += Triple("sliders", b("Personalization", "Персонализация")) { go("personalization") }
+        if ("settings" !in keys) actions += Triple("settings", b("Settings", "Настройки")) { go("settings") }
+        for (key in scope.defaults - keys.toSet()) {
+            if (key == "home" || key == "saved") continue
+            val action = navigationAction(key)
+            if (action.enabled) actions.add(0, Triple(action.icon, action.name, action.run))
+        }
+        val quick = listOf("private", "history", "download").filterNot { it in keys }.map {
+            val action = navigationAction(it)
+            MenuAction(action.name, action.icon, 0, run = action.run)
+        }
         contextActions("", quick + actions.map { (glyph, title, run) ->
             MenuAction(title, glyph, if (glyph in listOf("home", "settings", "saved")) 2 else 1, glyph == "shield", run)
         })
