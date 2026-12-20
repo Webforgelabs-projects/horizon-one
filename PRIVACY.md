@@ -25,3 +25,16 @@ A pause applies to the current live page until you leave the host or the page is
 ## Sleeping pages
 
 Automatic mode schedules eligible inactive pages for unloading after five minutes. Horizon One checks for media and form edits before scheduled sleep. These checks cannot detect every web app state. In-memory navigation snapshots for up to eight ordinary tabs are limited to 256 KiB each. Android may reclaim pages sooner. Save work before leaving a page.
+
+## Media, downloads and offline pages
+
+The video chooser reads bounded lists of media elements and links on demand. Each tab also keeps a short in-memory list of candidate media requests until navigation. Choosing an item and confirming starts an HTTPS download. Horizon One can use first-party cookies for the original same-origin request. It does not forward the Cookie header on redirects. URLs in ordinary download records can contain access tokens. Remove the record when it is no longer needed. A partial regular transfer and its validator remain in app storage until completion, cancellation, restart from zero or record removal. Private transfers do not keep a resumable history. Their temporary files are removed on completion or failure, with cleanup after an interrupted session on the next launch.
+
+
+Saving a page offline can retain sensitive information visible at the time of capture. Archives and their index remain in private app storage until deleted. They are separate from history, bookmarks, site data and portable backups. The reader disables JavaScript, file access and network loading. Opening the original starts a regular online visit.
+
+## Local activity
+
+The protection screen counts blocked network requests in regular tabs. Its counters contain no URLs or site identifiers. Recent increments can be lost if the process is killed before a batch is written. Statistics can be reset independently. Inactive tab handling keeps local timestamps and protection flags keyed by ordinary tab ID. Neither activity dataset is exported in portable backups.
+
+Site-specific clearing uses the installed provider's site boundaries, which can include related subdomains. The action is unavailable when the WebView provider lacks selective deletion. It does not remove saved pages, history, downloads or permissions held outside that storage.
