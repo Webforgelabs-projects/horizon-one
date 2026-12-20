@@ -41,6 +41,9 @@ internal class Store(context: Context) : SQLiteOpenHelper(context, "horizon.db",
 
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
+        if (!db.isReadOnly && db.rawQuery("SELECT 1 FROM settings WHERE name='background'", null).use { it.moveToFirst() }) {
+            db.delete("settings", "name='background'", null)
+        }
         if (!db.isReadOnly && db.rawQuery("SELECT 1 FROM entries WHERE kind='closed' LIMIT 1", null).use { it.moveToFirst() }) {
             db.delete("entries", "kind='closed'", null)
         }
@@ -68,8 +71,23 @@ internal class Store(context: Context) : SQLiteOpenHelper(context, "horizon.db",
         check(writableDatabase.insertWithOnConflict("entries", null, values, SQLiteDatabase.CONFLICT_REPLACE) >= 0)
     }
 
+    var iconsDirty = false
+        private set
+
+    fun sweepIcons(icons: Favicons) {
+        if (!iconsDirty) return
+        iconsDirty=false
+        icons.removeUnused(this)
+    }
+
     fun remove(id: String) {
+        iconsDirty=true
         writableDatabase.delete("entries", "id=?", arrayOf(id))
+    }
+
+    fun replaceEntries(old: Collection<String>, replacement: Entry? = null) = atomic {
+        replacement?.let(::put)
+        old.forEach(::remove)
     }
 
     fun putAll(entries: Collection<Entry>) = atomic { entries.forEach(::put) }
@@ -146,11 +164,13 @@ internal class Store(context: Context) : SQLiteOpenHelper(context, "horizon.db",
 
     fun setLimit(limit: Int) = atomic {
         require(limit in limits)
+        iconsDirty=true
         set("historyLimit", limit.toString())
         prune(limit)
     }
 
     fun deleteVisits(ids: Set<Long>) = atomic {
+        iconsDirty=true
         ids.forEach { writableDatabase.delete("history", "id=?", arrayOf(it.toString())) }
     }
 
@@ -166,6 +186,7 @@ internal class Store(context: Context) : SQLiteOpenHelper(context, "horizon.db",
     }
 
     fun clearHistory() {
+        iconsDirty=true
         writableDatabase.delete("history", null, null)
     }
 

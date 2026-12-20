@@ -10,8 +10,16 @@ internal class TabPreviews {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
+    private var transient: Pair<String, Bitmap>? = null
+
+    fun takeTransient(id: String?): Bitmap? {
+        val frame = transient
+        transient = null
+        return frame?.takeIf { it.first == id }?.second
+    }
+
     fun capture(page: Page, viewport: View) {
-        if (page.private || page.crashed || page.failure != 0) return
+        if (page.crashed || page.failure != 0) return
         if (!page.session.isAttachedToWindow || viewport.width < 1 || viewport.height < 1) return
         val scale = minOf(1f, 240f / viewport.width, 432f / viewport.height)
         val width = (viewport.width * scale).toInt().coerceAtLeast(1)
@@ -27,7 +35,11 @@ internal class TabPreviews {
                 bitmap.getPixel(column * (width - 1) / 7, row * (height - 1) / 7) != reference
             }
         }
-        if (hasDetail) cache.put(page.id, bitmap) else bitmap.recycle()
+        when {
+            !hasDetail -> bitmap.recycle()
+            page.private -> transient = page.id to bitmap
+            else -> cache.put(page.id, bitmap)
+        }
     }
 
     operator fun get(id: String): Bitmap? = cache.get(id)

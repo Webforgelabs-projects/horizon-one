@@ -1,5 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-feature android:name="android.software.picture_in_picture" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -15,9 +18,11 @@
     <application android:allowBackup="false" android:usesCleartextTraffic="true"
         android:label="Horizon One" android:icon="@mipmap/horizon" android:supportsRtl="true"
         android:localeConfig="@xml/locales" android:theme="@style/HorizonTheme">
+        <provider android:name=".ArchiveProvider" android:authorities="app.horizon.one.archives" android:exported="false" />
+        <service android:name=".TransferService" android:foregroundServiceType="dataSync" android:exported="false" />
         <receiver android:name=".IncognitoExitReceiver" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
-            android:windowSoftInputMode="adjustResize"
+            android:supportsPictureInPicture="true" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|locale|layoutDirection|fontScale">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

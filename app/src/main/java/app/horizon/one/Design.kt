@@ -188,6 +188,7 @@ internal class Symbol(context: Context, private var name: String, private val in
             "new" -> { path(5f, 12f, 19f, 12f); path(12f, 5f, 12f, 19f) }
             "tabs" -> {
                 round(3f, 3f, 21f, 21f, 4f)
+                if (count.isEmpty()) path(7f, 8f, 17f, 8f)
                 paint.style = Paint.Style.FILL
                 paint.textSize = 9f
                 paint.textAlign = Paint.Align.CENTER
@@ -284,6 +285,7 @@ internal class Symbol(context: Context, private var name: String, private val in
             "archive" -> { round(3f, 4f, 21f, 9f, 1.4f); path(5f, 9f, 5f, 20f, 19f, 20f, 19f, 9f); path(9f, 13f, 15f, 13f) }
             "share" -> { path(8f, 7f, 12f, 3f, 16f, 7f); path(12f, 3f, 12f, 14f); path(7f, 10f, 4f, 10f, 4f, 20f, 20f, 20f, 20f, 10f, 17f, 10f) }
             "copy" -> { round(8f, 8f, 20f, 21f, 2.4f); path(16f, 4f, 4f, 4f, 4f, 17f) }
+            "pip" -> { round(2f,4f,22f,20f,3f); round(11f,11f,19f,17f,1f) }
             "desktop" -> { round(3f, 4f, 21f, 16f, 2.5f); path(12f, 16f, 12f, 20f); path(8f, 20f, 16f, 20f) }
             "circle" -> canvas.drawCircle(12f, 12f, 6.5f, paint)
             "up" -> path(6f, 15f, 12f, 9f, 18f, 15f)
@@ -293,7 +295,21 @@ internal class Symbol(context: Context, private var name: String, private val in
             "image" -> { round(3f, 4f, 21f, 20f, 3f); path(4f, 17f, 9f, 12f, 12f, 15f, 16f, 10f, 20f, 15f); canvas.drawCircle(8f, 9f, 1.2f, paint) }
             "media" -> { round(3f, 4f, 21f, 20f, 3f); path(10f, 8.5f, 16f, 12f, 10f, 15.5f, 10f, 8.5f) }
             "chevron" -> path(9f, 6f, 15f, 12f, 9f, 18f)
-            "stop" -> round(7f, 7f, 17f, 17f, 1f)
+            "stop" -> { canvas.drawCircle(12f,12f,9f,paint); path(9f,9f,15f,15f);path(9f,15f,15f,9f) }
+            "pause" -> { path(9f,6f,9f,18f); path(15f,6f,15f,18f) }
+            "resume" -> path(7f,4f,19f,12f,7f,20f,7f,4f)
+            "stats" -> { path(5f,19f,5f,13f); path(12f,19f,12f,5f); path(19f,19f,19f,9f) }
+            "behind" -> {
+                round(3f,8f,16f,21f,3f)
+                canvas.drawPath(Path().apply { moveTo(8f,5f);quadTo(8f,3f,11f,3f);lineTo(18f,3f);quadTo(21f,3f,21f,6f);lineTo(21f,13f);quadTo(21f,16f,19f,16f) },paint)
+            }
+            "incognito" -> {
+                path(2f,11f,22f,11f)
+                path(5f,11f,7.6f,4f,12f,5.2f,16.4f,4f,19f,11f)
+                canvas.drawCircle(6.7f,17f,3.2f,paint)
+                canvas.drawCircle(17.3f,17f,3.2f,paint)
+                canvas.drawArc(RectF(9.9f,16f,14.1f,19f),190f,160f,false,paint)
+            }
             "refresh" -> {
                 canvas.drawArc(RectF(4.5f, 4.5f, 19.5f, 19.5f), 8f, 315f, false, paint)
                 path(18f, 3.5f, 18f, 7.5f, 14f, 7.5f)

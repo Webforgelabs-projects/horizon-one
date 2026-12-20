@@ -42,7 +42,31 @@ internal class Favicons(private val host: MainActivity) {
             (bitmap.height * factor).toInt().coerceAtLeast(1), true)
         if (bitmaps.get(key)?.sameAs(scaled) == true) return
         bitmaps.put(key, scaled)
-        host.disk { runCatching { persist(cache.resolve("$key.png"), scaled) } }
+        host.disk { synchronized(this) {
+            if (bitmaps.get(key) === scaled) runCatching { persist(cache.resolve("$key.png"), scaled) }
+        } }
+    }
+
+    fun removeUnused(store:Store) {
+        val candidates = cache.listFiles()?.mapTo(hashSetOf()) { it.nameWithoutExtension } ?: return
+        candidates.addAll(bitmaps.snapshot().keys)
+        if(candidates.isEmpty()) return
+        val sql="SELECT url FROM entries WHERE url != '' UNION ALL SELECT url FROM history"
+        store.readableDatabase.rawQuery(sql,null).use { cursor ->
+            while(candidates.isNotEmpty() && cursor.moveToNext()) {
+                val url=cursor.getString(0)
+                if(!url.startsWith("https://")) continue
+                val authority=url.substringBefore('?').substringBefore('#').indexOf('/',8)
+                val site=if(authority>=0) url.substring(0,authority) else url.substringBefore('?').substringBefore('#')
+                candidates.remove(key(site))
+            }
+        }
+        synchronized(this) {
+            for(id in candidates) {
+                bitmaps.remove(id)
+                android.util.AtomicFile(cache.resolve("$id.png")).delete()
+            }
+        }
     }
 
     private fun persist(diskFile: File, bitmap: Bitmap) {

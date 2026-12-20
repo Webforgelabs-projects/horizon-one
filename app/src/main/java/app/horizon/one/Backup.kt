@@ -27,6 +27,7 @@ internal object Backup {
         "language" to setOf("system", "en", "ru"),
         "animations" to setOf("true", "false"),
         "address" to setOf("top", "bottom"),
+        "cleanup" to setOf("never","day","week","month","quarter"),
         "sleepTabs" to setOf("auto", "10", "30", "60", "never"),
         "blockAds" to setOf("true", "false"),
         "blockTrackers" to setOf("true", "false"),

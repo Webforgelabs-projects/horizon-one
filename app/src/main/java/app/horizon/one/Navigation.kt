@@ -35,11 +35,11 @@ internal fun MainActivity.actionName(key: String) = when (key) {
     "search" -> b("Search or edit address", "Поиск или изменение адреса")
     "history" -> b("History", "История")
     "download" -> b("Downloads", "Загрузки")
-    "private" -> b("New private tab", "Новая приватная вкладка")
+    "private" -> b("New incognito tab", "Новая вкладка инкогнито")
     else -> b("Settings", "Настройки")
 }
 
-internal fun actionIcon(key: String) = if (key == "private") "lock" else key
+internal fun actionIcon(key: String) = if (key == "private") "incognito" else key
 
 private data class ButtonDrag(val source: String, val parent: View)
 

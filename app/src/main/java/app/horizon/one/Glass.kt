@@ -111,10 +111,11 @@ internal class GlassBackdrop(
 
     override fun onDraw(canvas: Canvas) {
         if (width <= 1 || height <= 1) return
-        val renderer = if (canvas.isHardwareAccelerated) hardware.value else null
+        val renderer = if (!frozen && canvas.isHardwareAccelerated) hardware.value else null
         if (dirty && (sample == null || !frozen && SystemClock.uptimeMillis() - lastFrame >= 80)) capture(renderer == null)
         canvas.save()
         canvas.clipPath(outline)
+        if (frozen) canvas.drawColor(if (dark) palette.raised else palette.bg)
         val image = sample
         if (image != null) {
             if (Build.VERSION.SDK_INT >= 31 && renderer != null) {
@@ -124,8 +125,8 @@ internal class GlassBackdrop(
         }
         paint.color = when {
             image == null -> if (dark) palette.raised else palette.bg
-            dark -> if (frozen) 0xe21b1c20.toInt() else 0xb81b1c20.toInt()
-            else -> if (frozen) 0xe9ffffff.toInt() else 0xbcffffff.toInt()
+            dark -> if (frozen) 0xf51b1c20.toInt() else 0xb81b1c20.toInt()
+            else -> if (frozen) 0xf6ffffff.toInt() else 0xbcffffff.toInt()
         }
         canvas.drawRect(bounds, paint)
         paint.alpha = 255
@@ -170,7 +171,7 @@ internal class GlassBackdrop(
         } finally {
             target.restore()
         }
-        if (software) blur(bitmap, w, h)
+        if (software || frozen) blur(bitmap, w, h)
     }
 
     private fun blur(bitmap: Bitmap, w: Int, h: Int) {

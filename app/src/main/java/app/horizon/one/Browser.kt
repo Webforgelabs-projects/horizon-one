@@ -52,6 +52,7 @@ internal class Page(val id: String, val private: Boolean, var session: WebView) 
     @Volatile var source = Source("", "")
     val sourceUrl get() = source.url
     val site get() = source.site
+    val videos = VideoSources()
     var viewportScript: androidx.webkit.ScriptHandler? = null
     @Volatile var pausedSite: String? = null
     var inactiveSince = 0L
@@ -128,7 +129,7 @@ internal class Browser(private val host: MainActivity) {
         var next = Long.MAX_VALUE
         for (page in live.values.toList()) {
             if (page === visible || page.inactiveSince == 0L || page.protected || page.crashed ||
-                page.fullScreen || upload?.first === page || page.progress < 100) continue
+                page.fullScreen || page.id in host.saving || upload?.first === page || page.progress < 100) continue
             val remaining = page.inactiveSince + delay - now
             if (remaining <= 0) unload(page) else next = minOf(next, remaining)
         }
@@ -164,7 +165,8 @@ internal class Browser(private val host: MainActivity) {
     }
 
     fun select(item: Entry, private: Boolean): Boolean {
-        if (visible?.id == item.id) return true
+        if (host.privates.any { it.id == item.id } != private) return false
+        if (visible?.id == item.id) return visible?.private == private
         val existing = live[item.id]
         val page = existing ?: runCatching { create(item.id, private) }.getOrNull() ?: return false
         hide()
@@ -195,14 +197,15 @@ internal class Browser(private val host: MainActivity) {
             page.protected = true
             val stamp = page.inactiveSince
             page.session.evaluateJavascript("""
-                (() => !!document.querySelector('[contenteditable=true],input[type=file]') ||
+                (() => !!document.querySelector('[contenteditable]:not([contenteditable=false]),[role=textbox],input[type=file]') ||
                   Array.from(document.querySelectorAll('input,textarea,select')).some(e =>
                     e.type !== 'hidden' && (e.tagName === 'SELECT' ? Array.from(e.options).some(o => o.selected !== o.defaultSelected) :
                     e.value !== e.defaultValue || e.checked !== e.defaultChecked)) ||
                   Array.from(document.querySelectorAll('audio,video')).some(e => !e.paused && !e.ended))()
             """.trimIndent()) { result ->
-                if (page.inactiveSince == stamp && live.values.contains(page)) {
+                if (page.inactiveSince == stamp && live.values.contains(page) && page!==visible) {
                     page.protected = result != "false"
+                    if(!page.private) host.age.protect(page.id,page.protected)
                     scheduleSleep()
                 }
             }
@@ -219,14 +222,28 @@ internal class Browser(private val host: MainActivity) {
         if (active) scheduleSleep() else if (host.setting("sleepTabs", "auto") == "auto" && visible != null) trim(1)
     }
 
+    fun canExpire(id:String) = !live.containsKey(id)
+    fun recheck(page:Page) {
+        if(page.crashed || page === visible) return
+        val stamp=page.inactiveSince
+        page.session.evaluateJavascript("!!document.querySelector('input,textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox]')") {
+            if(page.inactiveSince==stamp && live[page.id]===page && page!==visible) {
+                page.protected=it!="false"
+                if(!page.private) host.age.protect(page.id,page.protected)
+                scheduleSleep()
+            }
+        }
+    }
+
     fun trim(keep: Int) {
         while (live.size > keep) {
-            val page = live.values.firstOrNull { it != visible } ?: return
+            val page = live.values.firstOrNull { it != visible && it.id !in host.saving && upload?.first !== it } ?: return
             unload(page)
         }
     }
 
     private fun unload(page: Page) {
+        if (!page.private) host.age.protect(page.id,page.protected)
         if (!page.crashed) {
             positions[page.id] = page.session.scrollY
             if (!page.private) {
@@ -326,7 +343,7 @@ internal class Browser(private val host: MainActivity) {
         jar.setAcceptThirdPartyCookies(page.session, false)
     }
 
-    private fun cookies(page: Page): CookieManager =
+    fun cookies(page: Page): CookieManager =
         if (page.private) WebViewCompat.getProfile(page.session).cookieManager else CookieManager.getInstance()
 
     fun clearSiteData(done: () -> Unit) {
@@ -412,9 +429,8 @@ internal class Browser(private val host: MainActivity) {
             var scrollRun = 0
             view.setOnScrollChangeListener { _, _, y, _, old ->
                 if (visible == page) {
-                    // Search results can adjust the scroll anchor as streamed sections expand.
-                    // Do not resize the viewport in response to that layout change.
-                    if (!view.recentDrag && y > host.dp(32) && page.sourceUrl.startsWith("https://www.google.com/search?")) {
+                    // Focus, scroll anchoring and IME resize also produce scroll callbacks.
+                    if (!view.recentDrag || host.editingPage()) {
                         scrollRun = 0
                         return@setOnScrollChangeListener
                     }
@@ -453,9 +469,12 @@ internal class Browser(private val host: MainActivity) {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
             if (request.isForMainFrame || request.url.scheme !in listOf("https", "http")) return null
             val config = blocking
-            if (!config.ads && !config.trackers) return null
             val source = page.source
-            if (!config.active(source.site, page.pausedSite) || !config.blocks(source.url, request)) return null
+            if ((!config.ads && !config.trackers) || !config.active(source.site, page.pausedSite) || !config.blocks(source.url, request)) {
+                page.videos.observe(request)
+                return null
+            }
+            if (!page.private) Protection.blocked(host.applicationContext)
             return android.webkit.WebResourceResponse("text/plain", "UTF-8", 403, "Blocked",
                 mapOf("Cache-Control" to "no-store"), java.io.ByteArrayInputStream(ByteArray(0)))
         }
@@ -475,6 +494,7 @@ internal class Browser(private val host: MainActivity) {
             if (page.pausedSite != page.site) page.pausedSite = null
             page.committedUrl = null
             page.pendingStyles = null
+            page.videos.reset()
             page.documentId++
             page.failure = 0
             page.progress = 1
@@ -592,7 +612,8 @@ internal class Browser(private val host: MainActivity) {
         }
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-            if (visible != page || !isUserGesture || host.setting("popups", "false") != "true") return false
+            if (visible !== page || page.crashed || !isUserGesture || page.private != host.privateMode) return false
+            if (host.setting("popups", "false") != "true" && isDialog) return false
             val item = host.popup(page.private) ?: return false
             val child = runCatching { create(item.id, page.private) }.getOrElse {
                 host.discardPopup(item, page.private)
@@ -602,7 +623,7 @@ internal class Browser(private val host: MainActivity) {
             trim(liveLimit)
             (resultMsg.obj as WebView.WebViewTransport).webView = child.session
             resultMsg.sendToTarget()
-            view.post { if (live[item.id] === child && visible == page) host.openTab(item.id) }
+            view.post { if (live[item.id] === child && visible === page && host.privateMode == page.private) host.openTab(item.id) }
             return true
         }
 

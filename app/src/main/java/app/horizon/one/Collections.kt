@@ -58,7 +58,7 @@ internal fun MainActivity.tabList() {
     }
     modes.addView(marker, android.widget.FrameLayout.LayoutParams(0, dp(38), android.view.Gravity.CENTER_VERTICAL))
     val segments = line()
-    val labels = listOf(b("Regular", "Обычные"), b("Private", "Приватные"))
+    val labels = listOf(b("Regular", "Обычные"), b("Incognito", "Инкогнито"))
     val results = line(true)
     lateinit var search: EditText
     var modeChanged = false
@@ -96,6 +96,8 @@ internal fun MainActivity.tabList() {
             setOnClickListener {
                 if (mode == privateMode || mode && !allowPrivate()) return@setOnClickListener
                 privateMode = mode
+                if (privates.any { it.id == active } != mode)
+                    active = if (mode) privates.firstOrNull()?.id else setting("active","").takeIf { id -> list(TAB).any { it.id == id } }
                 currentFolder = ""
                 selected.clear()
                 selecting = false
@@ -213,7 +215,7 @@ private fun MainActivity.populateTabs(target: LinearLayout, items: List<Entry>, 
         val searching = searchText.isNotBlank()
         empty(target, when {
             searching -> b("No matching tabs", "Нет подходящих вкладок")
-            privateMode -> b("No private tabs", "Нет приватных вкладок")
+            privateMode -> b("No incognito tabs", "Нет вкладок инкогнито")
             else -> b("No tabs yet", "Пока нет вкладок")
         }, if (searching) b("Try a different title or address.", "Попробуйте другое название или адрес.") else "", "window")
         if (!searching) target.addView(button(b("New tab", "Новая вкладка")) { newTab(folder = currentFolder) },
@@ -405,14 +407,14 @@ private fun MainActivity.tabCard(item: Entry, compact: Boolean): LinearLayout {
         }
     })
     val header = line()
-    val favicon = if (private) Symbol(this, "lock", colors.privateTint, opticalSize = 17) else siteIconView(item.url, 24)
+    val favicon = if (private) Symbol(this, "incognito", colors.privateTint, opticalSize = 17) else siteIconView(item.url, 24)
     header.addView(favicon, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginEnd = dp(7) })
     val titleBox = line(true)
     addText(titleBox, title, 13f, bold = true).apply {
         isSingleLine = true
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    val domain = if (item.url.isNotEmpty()) displayAddress(item.url) else if (private) b("Private tab", "Приватная вкладка") else b("Start page", "Стартовая страница")
+    val domain = if (item.url.isNotEmpty()) displayAddress(item.url) else if (private) b("Incognito tab", "Вкладка инкогнито") else b("Start page", "Стартовая страница")
     if (compact) addText(titleBox, domain, 11f, muted = true).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END }
     header.addView(titleBox, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
     val close = icon(if (selecting && chosen) "check" else if (selecting) "circle" else "close",
@@ -446,7 +448,7 @@ private fun MainActivity.tabCard(item: Entry, compact: Boolean): LinearLayout {
                 setImageBitmap(image)
             }, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         } else {
-            val mark = if (private) Symbol(this, "lock", colors.privateTint) else Mark(this, dark())
+            val mark = if (private) Symbol(this, "incognito", colors.privateTint) else Mark(this, dark())
             preview.addView(mark, android.widget.FrameLayout.LayoutParams(dp(42), dp(32), android.view.Gravity.CENTER))
         }
         card.addView(preview, LinearLayout.LayoutParams(MATCH_PARENT, dp(100)))
@@ -619,32 +621,27 @@ internal fun MainActivity.bookmarkList() {
         MenuAction(b("Export HTML", "Экспорт HTML"), "share") { exportBookmarks() }
     )
     head.addView(icon("more", b("Bookmark actions", "Действия с закладками")) { contextActions(b("Bookmarks", "Закладки"), actions) })
-    if (selecting) row(parent, b("Select all bookmarks", "Выбрать все закладки"), symbol = "check") {
-        selected.addAll(list(BOOKMARK).filter { it.matches(searchText) && (it.folder == currentFolder || currentFolder.isEmpty() && searchText.isNotEmpty()) }.map(Entry::id))
-        render()
-    }
-    if (selecting) row(parent, b("Apply to selected bookmarks", "Действия с выбранными закладками")) {
-        val items = list(BOOKMARK).filter { it.id in selected }
-        if (items.isNotEmpty()) contextActions(b("Selected bookmarks", "Выбранные закладки"), listOf(
-            MenuAction(b("Move selected", "Переместить выбранные"), "folder") { moveEntries(items, BOOKMARK_FOLDER) },
-            MenuAction(b("Delete selected", "Удалить выбранные"), "trash", danger = true) {
-                confirm(b("Delete selected bookmarks?", "Удалить выбранные закладки?"), "") {
-                    items.forEach(::remove)
-                    selected.clear()
-                    selecting = false
-                    render()
-                }
+    val selection=SelectionBar(this,parent,{
+        list(BOOKMARK).filter { it.matches(searchText) &&
+            (it.folder==currentFolder || currentFolder.isEmpty() && searchText.isNotEmpty()) }.map { it.id }
+    },{ ids ->
+        confirm(b("Delete selected bookmarks?", "Удалить выбранные закладки?"),ids.size.toString()) {
+            db({ store.replaceEntries(ids) }) {
+                list(BOOKMARK).removeAll { it.id in ids }
+                if(screen=="saved") { selected.clear(); selecting=false; render() }
             }
-        ))
-    }
+        }
+    },{ ids -> moveEntries(list(BOOKMARK).filter { it.id in ids },BOOKMARK_FOLDER) })
+    selection.update()
     val results = line(true)
     if (currentFolder.isNotEmpty()) row(parent, b("All folders", "Все папки"), symbol = "back") { currentFolder = ""; render() }
-    filter(parent, b("Search bookmarks", "Поиск закладок")) { searchText = it; populateBookmarks(results) }
+    filter(parent, b("Search bookmarks", "Поиск закладок")) { searchText = it; selected.clear(); selection.update(); populateBookmarks(results,selection) }
     parent.addView(results)
-    populateBookmarks(results)
+    populateBookmarks(results,selection)
 }
 
-private fun MainActivity.populateBookmarks(target: LinearLayout) {
+private fun MainActivity.populateBookmarks(target: LinearLayout,selection:SelectionBar) {
+    selection.resetRows()
     target.removeAllViews()
     val folders = list(BOOKMARK_FOLDER).sortedBy(Entry::order)
     val items = list(BOOKMARK).sortedBy(Entry::order).filter { it.matches(searchText) && (currentFolder.isEmpty() || it.folder == currentFolder) }
@@ -660,6 +657,7 @@ private fun MainActivity.populateBookmarks(target: LinearLayout) {
         visibleFolders.forEach { folder ->
             row(target, folder.title, list(BOOKMARK).count { it.folder == folder.id }.toString(), "folder", menu = { folderOptions(folder, BOOKMARK, BOOKMARK_FOLDER) }) {
                 currentFolder = folder.id
+                selected.clear()
                 render()
             }
         }
@@ -676,27 +674,9 @@ private fun MainActivity.populateBookmarks(target: LinearLayout) {
                     MenuAction(b("Delete", "Удалить"), "trash", danger = true) { confirm(b("Delete bookmark?", "Удалить закладку?"), item.title) { remove(item); render() } }
                 ))
             }) {
-            if (!selecting) newTab(item.url)
-            else {
-                if (!selected.add(item.id)) selected.remove(item.id)
-                val view = target.findViewWithTag<View>(item.id)
-                view.isSelected = item.id in selected
-                view.background = focusSurface(if (view.isSelected) colors.selected else android.graphics.Color.TRANSPARENT,
-                    dp(12).toFloat(), colors.ink)
-            }
+            if (!selecting) newTab(item.url) else selection.toggle(item.id)
         }
-        card.tag = item.id
-        card.isSelected = item.id in selected
-        if (card.isSelected) card.background = focusSurface(colors.selected, dp(12).toFloat(), colors.ink)
-        card.setOnLongClickListener {
-            if (selecting) card.performClick()
-            else {
-                selecting = true
-                selected.add(item.id)
-                render()
-            }
-            true
-        }
+        selection.bind(item,card)
     }
 }
 
@@ -902,13 +882,13 @@ internal fun MainActivity.historyList() {
                 controls.addView(icon("more", b("Options", "Действия")) {
                     if (selecting) toggle(visit.id)
                     else contextActions(title, listOf(
-                        MenuAction(b("Open in new tab", "Открыть в новой вкладке"), "new") { newTab(visit.url, private = false) },
+                        MenuAction(b("Open in new tab", "Открыть в новой вкладке"), "new") { newTab(visit.url) },
                         MenuAction(b("Delete visit", "Удалить посещение"), "trash", danger = true) { db({ store.deleteVisits(setOf(visit.id)) }) { load(true) } }
                     ))
                 })
                 card.setOnClickListener {
                     if (selecting) toggle(visit.id)
-                    else { privateMode = false; navigate(visit.url) }
+                    else { navigate(visit.url) }
                 }
                 rows[visit.id] = card
                 paint(visit.id)

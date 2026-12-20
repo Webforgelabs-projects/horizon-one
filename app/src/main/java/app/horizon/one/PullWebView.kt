@@ -21,6 +21,7 @@ internal class PullWebView(private val host: MainActivity) : WebView(host) {
     var canRefresh: () -> Boolean = { false }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if(event.actionMasked==MotionEvent.ACTION_DOWN && !host.privateMode) host.active?.let(host.age::touch)
         if (event.actionMasked == MotionEvent.ACTION_MOVE && abs(event.y - startY) > host.dp(6)) {
             lastDrag = event.eventTime
         }
@@ -30,7 +31,7 @@ internal class PullWebView(private val host: MainActivity) : WebView(host) {
                 lastDrag = -1000L
                 startX = event.x
                 startY = event.y
-                eligible = scrollY == 0 && !canScrollVertically(-1) && canRefresh() &&
+                eligible = !host.editingPage() && scrollY == 0 && !canScrollVertically(-1) && canRefresh() &&
                     event.eventTime - lastReload > 1200 && host.setting("pullRefresh", "true") == "true"
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> resetPull()
@@ -68,11 +69,13 @@ internal class PullWebView(private val host: MainActivity) : WebView(host) {
         evaluateJavascript("""
             (() => {
               if (scrollY > 0 || (window.visualViewport && visualViewport.scale > 1.01)) return false;
-              if (document.activeElement?.matches('input,textarea,[contenteditable=true]')) return false;
+              const active = document.activeElement;
+              if (active && (active.isContentEditable || active.matches('input,textarea,[role=textbox]'))) return false;
+              if (!window.getSelection().isCollapsed) return false;
               let node = document.elementFromPoint(innerWidth * $x, innerHeight * $y);
               if (!node) return false;
               while (node) {
-                if (node.matches('iframe,canvas,video,audio,button,input,select,textarea,form,dialog,[contenteditable=true],[role=application],[role=slider]') || node.shadowRoot) return false;
+                if (node.matches('iframe,canvas,video,audio,button,input,select,textarea,form,dialog,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=application],[role=slider]') || node.shadowRoot) return false;
                 const style = getComputedStyle(node);
                 if (style.touchAction==='none' || style.touchAction==='pan-x' || ['none','contain'].includes(style.overscrollBehaviorY)) return false;
                 if (node !== document.scrollingElement && node.scrollHeight > node.clientHeight &&
@@ -82,7 +85,7 @@ internal class PullWebView(private val host: MainActivity) : WebView(host) {
               return true;
             })()
         """) { allowed ->
-            if (allowed == "true" && token == gesture && isAttachedToWindow && canRefresh() &&
+            if (allowed == "true" && token == gesture && isAttachedToWindow && canRefresh() && !host.editingPage() &&
                 scrollY == 0 && url == address) reload()
         }
     }

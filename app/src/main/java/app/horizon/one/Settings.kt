@@ -81,7 +81,7 @@ internal fun MainActivity.preferenceBadge(symbol: String): android.view.View {
         "search", "address", "archive", "restore" -> 0xff347bdb.toInt()
         "tabs", "scroll" -> 0xff586bd3.toInt()
         "cookie" -> 0xffbd7445.toInt()
-        "shield" -> 0xff426ed1.toInt()
+        "stats", "shield" -> 0xff426ed1.toInt()
         "popup", "lock" -> 0xff168b99.toInt()
         "download" -> 0xffd47937.toInt()
         "trash" -> 0xffd34f69.toInt()
@@ -183,10 +183,21 @@ internal fun MainActivity.settings() {
 
     preference(parent, b("Content blocking", "Блокировка контента"), symbol = "shield") { blockingOptions() }
 
+    preference(parent,b("Protection statistics","Статистика защиты"),symbol="stats") { go("protection") }
     section(b("Appearance", "Оформление"))
     preference(parent, b("Personalization", "Персонализация"), symbol = "sliders") { go("personalization") }
     settingToggle(b("Animations", "Анимации"), "animations", true, "motion")
     section(b("Tabs and navigation", "Вкладки и навигация"))
+    val cleanup = b("Close inactive tabs","Закрывать неактивные вкладки")
+    val intervals = listOf("never" to b("Never","Никогда"),"day" to b("After one day","Через день"),
+        "week" to b("After one week","Через неделю"),"month" to b("After one month","Через месяц"),
+        "quarter" to b("After three months","Через три месяца"))
+    preference(parent,cleanup,intervals.toMap()[setting("cleanup","never")].orEmpty(),"tabs",key="cleanup") {
+        choices(cleanup,intervals,setting("cleanup","never"),null) { value ->
+            change("cleanup",value)
+            setSettingValue("cleanup",intervals.toMap().getValue(value))
+        }
+    }
     val sleepLabel = b("Sleep tabs", "Выгрузка вкладок")
     val modes = listOf("auto" to b("Automatic", "Автоматически"),
         "10" to b("10 minutes", "10 минут"), "30" to b("30 minutes", "30 минут"),

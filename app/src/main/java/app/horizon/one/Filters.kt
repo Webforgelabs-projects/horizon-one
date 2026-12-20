@@ -329,6 +329,7 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
                 }
                 hide.length = reveal.length = 0;
               }
+              const editors = 'input,textarea,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox]';
               function inspect(e) {
                 if (e.matches('body,html,main,article,form,video,audio,button,input,select,textarea,dialog')) return;
                 let ad = ads.has('#'+e.id), notice = notices.has('#'+e.id);
@@ -340,8 +341,11 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
                   if (hidden.has(e)) reveal.push(e);
                   return;
                 }
-                if (!e.isConnected || e.closest('dialog,[aria-modal=true],[inert],[contenteditable=true]') ||
-                    e.querySelector('main,article,video,audio,form,input,dialog,[contenteditable=true]')) return;
+                if (!e.isConnected || e.closest('dialog,[aria-modal=true],[inert],'+editors) ||
+                    e.querySelector('main,article,video,audio,form,dialog,'+editors)) {
+                  if (hidden.has(e)) reveal.push(e);
+                  return;
+                }
                 const r = e.getBoundingClientRect();
                 if (!r.width || !r.height || r.height > innerHeight * (notice ? .32 : .55)) return;
                 if (notice) {
@@ -362,6 +366,8 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
               let scheduled = false;
               const observer = new MutationObserver(records => {
                 for (const record of records) {
+                  const container = record.target.closest('['+marker+']');
+                  if (container && !pending.has(container)) pending.set(container,false);
                   if (record.type==='attributes') { if (!pending.has(record.target)) pending.set(record.target,false); }
                   else for (const node of record.addedNodes) if(node.nodeType===1) pending.set(node,true);
                 }
@@ -381,7 +387,7 @@ internal data class Blocking(val ads: Boolean, val trackers: Boolean, val banner
               });
               scan(document.body);
               applyChanges();
-              observer.observe(document.body,{childList:true,subtree:true,attributeFilter:['id','class']});
+              observer.observe(document.body,{childList:true,subtree:true,attributeFilter:['id','class','contenteditable','role']});
               window[id] = () => {
                 observer.disconnect();
                 pending.clear();

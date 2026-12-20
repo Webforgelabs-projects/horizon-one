@@ -83,6 +83,17 @@ internal class MainActivity : Activity() {
     private var permissions: ((Boolean) -> Unit)? = null
     internal var sheet: Dialog? = null
     private var immersive = false
+    private val pip by lazy { PictureInPicture(this) }
+    internal val age by lazy { TabAge(this) }
+    internal val saving = mutableSetOf<String>()
+    internal var reader: android.webkit.WebView? = null
+    internal var offlineItem: Entry? = null
+
+    override fun onPictureInPictureModeChanged(active: Boolean, config: Configuration) {
+        super.onPictureInPictureModeChanged(active,config)
+        pip.pipChanged(active)
+    }
+
     internal val downloads by lazy { Downloads(this) }
     private val favicons by lazy { Favicons(this) }
 
@@ -105,6 +116,7 @@ internal class MainActivity : Activity() {
         shell.post { if (!isDestroyed) runCatching { browser.cleanAbandonedProfiles() } }
         reload {
             ready = true
+            rootCheck()
             val savedFolders = savedInstanceState?.getStringArrayList("collapsedFolders")
             if (savedFolders != null) {
                 collapsed.addAll(savedFolders)
@@ -140,10 +152,19 @@ internal class MainActivity : Activity() {
         }
         if (android.os.Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(0) { back() }
         disk {
+            cacheDir.resolve("private-transfers").listFiles()?.forEach {
+                if (!Transfers.active.containsKey(it.name.substringBefore('.'))) it.delete()
+            }
             cacheDir.resolve("uploads").deleteRecursively()
             cacheDir.resolve("site-icons").deleteRecursively()
         }
         downloads.removeInterrupted()
+    }
+
+    private fun rootCheck() {
+        window.decorView.post {
+            if (!isDestroyed && ready && screen!="welcome" && !immersive) age.check()
+        }
     }
 
     internal fun reload(after: () -> Unit) {
@@ -175,7 +196,7 @@ internal class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val url = intentUrl(intent) ?: return
-        if (!ready || screen == "welcome") pendingLink = url else newTab(url, private = false)
+        if (!ready || screen == "welcome") pendingLink = url else newTab(url)
     }
 
     private fun intentUrl(intent: Intent?): String? =
@@ -186,6 +207,13 @@ internal class MainActivity : Activity() {
         if (!ready) return
         if (immersive) {
             browser.visible?.custom?.requestLayout()
+            root.requestApplyInsets()
+            return
+        }
+        if (screen == "web" && browser.visible?.session?.hasFocus() == true &&
+            colors == Palette.forTheme(dark()) && addressOverlay == null && browser.visible?.crashed == false) {
+            controlsSnapshot = -1L
+            updateWeb()
             root.requestApplyInsets()
             return
         }
@@ -201,10 +229,17 @@ internal class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         browser.setForeground(true)
+        if (ready && !immersive && !selecting && sheet == null && screen!="welcome") age.check()
     }
 
     override fun onStop() {
-        browser.setForeground(false)
+        age.save()
+        disk { Protection.flush(applicationContext) }
+        if (!isInPictureInPictureMode) browser.setForeground(false)
+        else browser.visible?.let { page ->
+            if (!page.crashed) page.session.evaluateJavascript("document.querySelectorAll('video').forEach(v=>v.pause())",null)
+            browser.exitFullScreen(page)
+        }
         browser.flushCookies()
         super.onStop()
     }
@@ -214,10 +249,11 @@ internal class MainActivity : Activity() {
         primaryDock?.motion?.cancel()
         controlMotion?.cancel()
         if (privates.isNotEmpty()) clearPrivateUploads()
-        if (::browser.isInitialized) browser.dispose()
+        if (::browser.isInitialized) { browser.dispose() }
         IncognitoNotification.dismiss(this)
-        noticeView?.let { it.removeCallbacks(clearNotice) }
+        clearNotice.run()
         sheet?.dismiss()
+        releaseReader()
         super.onDestroy()
     }
 
@@ -239,11 +275,12 @@ internal class MainActivity : Activity() {
             closeAddress()
             return
         }
+        
         if (screen == "history" && cancelHistorySelection != null) {
             cancelHistorySelection?.invoke()
             return
         }
-        if (selecting && (screen == "tabs" || screen == "saved")) {
+        if (selecting && screen in setOf("tabs","saved","downloads","offline")) {
             selecting = false
             selected.clear()
             if (screen == "tabs") updateTabSelection?.invoke() else render()
@@ -276,7 +313,12 @@ internal class MainActivity : Activity() {
     internal fun <T> db(block: () -> T, done: (T) -> Unit = {}) {
         database.execute {
             runCatching(block).fold(
-                { value -> runOnUiThread { if (!isDestroyed) done(value) } },
+                { value ->
+                    runOnUiThread { if (!isDestroyed) done(value) }
+                    if (::store.isInitialized && store.iconsDirty) database.execute {
+                        runCatching { store.sweepIcons(favicons) }
+                    }
+                },
                 { runOnUiThread { if (!isDestroyed) notice(b("Unable to save or read data", "Не удалось сохранить или прочитать данные")) } }
             )
         }
@@ -345,7 +387,7 @@ internal class MainActivity : Activity() {
         val wasPrivate = privateMode || active in ids
         sheet?.takeIf { wasPrivate }?.dismiss()
         closeTabs(ids)
-        if (wasPrivate) defaultHome()
+        if (wasPrivate) { privateMode = false; defaultHome() }
     }
 
     internal fun remove(entry: Entry) {
@@ -379,7 +421,7 @@ internal class MainActivity : Activity() {
             }
         }
         val position = if (first == Long.MIN_VALUE) -1L else first - 1L
-        return Entry(TAB, folder = group, url = url, order = position).also { put(it, private) }
+        return Entry(TAB, folder = group, url = url, order = position).also { put(it, private); if (!private) age.touch(it.id) }
     }
 
     internal fun newTab(url: String = "", folder: String = "", private: Boolean = privateMode, background: Boolean = false): Boolean {
@@ -409,7 +451,7 @@ internal class MainActivity : Activity() {
         val item = tab(id) ?: return
         active = id
         privateMode = privates.any { it.id == id }
-        if (!privateMode) change("active", id)
+        if (!privateMode) { age.touch(id); change("active", id) }
         go(if (item.url.isEmpty() && browser.get(id) == null) "home" else "web", remember = !returning)
     }
 
@@ -429,6 +471,7 @@ internal class MainActivity : Activity() {
             updateIncognitoNotification()
         }
         if (normal.isNotEmpty()) {
+            age.remove(normal.map { it.id })
             db({ store.closeTabs(normal) })
         }
         if (active in ids) {
@@ -450,7 +493,7 @@ internal class MainActivity : Activity() {
                 (primaryScreens.indexOf(target) - primaryScreens.indexOf(screen)).compareTo(0)
             } else if (remember) 1 else -1
             if (screen == "web" && target == "tabs" && setting("tabLayout", "grid") != "list") browser.visible?.let { page ->
-                if (!page.crashed && page.failure == 0 && page.progress == 100) previews.capture(page, pane)
+                if (animate() && !page.crashed && page.failure == 0 && (page.private || page.progress == 100)) previews.capture(page, pane)
             }
             selected.clear()
             selecting = false
@@ -463,11 +506,13 @@ internal class MainActivity : Activity() {
     }
 
     internal fun location(page: Page, url: String) {
+        if (browser.get(page.id) !== page) return
         val current = tab(page.id) ?: return
         if (current.url != url) put(current.copy(url = url, title = ""), page.private)
     }
 
     internal fun title(page: Page, title: String) {
+        if (browser.get(page.id) !== page) return
         val current = tab(page.id) ?: return
         val safeTitle = pageLabel(title, current.url).take(4096)
         if (current.title != safeTitle) put(current.copy(title = safeTitle), page.private)
@@ -508,11 +553,13 @@ internal class MainActivity : Activity() {
         pageMotion.cancel()
         errorView = null
         progress = null
+        releaseReader()
+        if (renderedScreen=="downloads") downloads.clearRows()
         val previous = renderedScreen
         val enteringGrid = previous == "web" && screen == "tabs"
         val opening = previous == "tabs" && screen == "web"
-        val motionId = active?.takeIf { transition && !privateMode && (enteringGrid || opening) && animate() && ::pane.isInitialized }
-        val image = motionId?.let { previews[it] }
+        val motionId = active?.takeIf { transition && (enteringGrid || opening) && animate() && ::pane.isInitialized }
+        val image = if (privateMode) previews.takeTransient(motionId) else motionId?.let { previews[it] }
         val source = when {
             motionId == null -> null
             opening && browser.get(motionId) == null -> null
@@ -545,6 +592,7 @@ internal class MainActivity : Activity() {
             root.setBackgroundColor(colors.bg)
         } else {
             (browser.visible?.let { browser.view().parent } as? FrameLayout)?.removeView(browser.view())
+            clearNotice.run()
             root = FrameLayout(this).apply { setBackgroundColor(colors.bg) }
             rail = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             pane = FrameLayout(this).apply { if (primary) setBackgroundColor(colors.bg) }
@@ -561,7 +609,12 @@ internal class MainActivity : Activity() {
                 val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
                 val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
                 root.setPadding(safe.left, if (immersive) 0 else safe.top, safe.right, maxOf(if (immersive) 0 else safe.bottom, keyboard))
-                insets
+                if (screen == "web" && android.os.Build.VERSION.SDK_INT >= 30 && keyboard > 0) {
+                    // Root padding has already reduced the space allocated to Chromium.
+                    WindowInsetsCompat.Builder(insets)
+                        .setInsets(WindowInsetsCompat.Type.ime(), androidx.core.graphics.Insets.NONE)
+                        .build()
+                } else insets
             }
             setContentView(root)
         }
@@ -579,6 +632,9 @@ internal class MainActivity : Activity() {
             "tabs" -> tabList()
             "saved" -> bookmarkList()
             "history" -> historyList()
+            "offline" -> offlinePages()
+            "reader" -> offlineItem?.let { readOffline(it) } ?: offlinePages()
+            "protection" -> dashboard()
             "downloads" -> downloads.render()
             "personalization" -> personalization()
             "navigation" -> navigationEditor()
@@ -592,7 +648,7 @@ internal class MainActivity : Activity() {
         if (source != null && motionId != null && (opening || image != null && pane.findPreview(motionId) != null)) {
             val container = pane
             root.doOnPreDraw {
-                if (pane !== container || active != motionId || privateMode || isDestroyed) return@doOnPreDraw
+                if (pane !== container || active != motionId || isDestroyed) return@doOnPreDraw
                 val dest = if (opening) pane else pane.findPreview(motionId) ?: return@doOnPreDraw
                 if (enteringGrid) {
                     val area = boundsOf(dest)
@@ -603,6 +659,9 @@ internal class MainActivity : Activity() {
                     if (browser.visible?.failure == 0 && !immersive) pageMotion.expand(container, source, boundsOf(container))
                 } else if (image != null) pageMotion.shrink(this, image, source, boundsOf(dest))
             }
+        } else if (privateMode && transition && (enteringGrid || opening) && animate()) {
+            pane.alpha = .7f
+            pane.animate().alpha(1f).setDuration(UI.screen).setInterpolator(UI.ease).start()
         } else if (transition && animate() && !reuseSettings) {
             val direction = motionDirection * if (root.layoutDirection == View.LAYOUT_DIRECTION_RTL) -1 else 1
             pane.translationX = dp(if (outgoing == null) 22 else 31).toFloat() * direction
@@ -811,7 +870,9 @@ internal class MainActivity : Activity() {
         content: View, radius: Int, source: View? = null, dock: Boolean = false
     ): FrameLayout {
         val capture = if (privateMode || window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) null else source
-        val backdrop = GlassBackdrop(this, capture, colors, dark(), radius, source === root, dock)
+        val sheetSurface = source === root
+        val sample = if (capture != null && sheetSurface && screen == "web") pane else capture
+        val backdrop = GlassBackdrop(this, sample, colors, dark(), radius, sheetSurface, dock)
         return object : FrameLayout(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -828,6 +889,7 @@ internal class MainActivity : Activity() {
                     outline.setRoundRect(0, 0, view.width, view.height, dp(radius).toFloat())
                 }
             }
+            clipToOutline = sheetSurface
             elevation = resources.displayMetrics.density * if (dock) 3f else 4f
             outlineAmbientShadowColor = if (dark()) 0x78000000 else 0x280f192c
             outlineSpotShadowColor = if (dark()) 0x98000000.toInt() else 0x350f192c
@@ -967,9 +1029,9 @@ internal class MainActivity : Activity() {
     private fun hero(body: LinearLayout, welcome: Boolean, privateHome: Boolean = privateMode) {
         val panel = line(true).apply { gravity = Gravity.CENTER_HORIZONTAL }
         val mark = Mark(this, dark())
-        panel.addView(mark, LinearLayout.LayoutParams(dp(if (welcome) 78 else 72), dp(if (welcome) 59 else 55)))
+        panel.addView(if (privateHome) Symbol(this,"incognito",colors.privateTint,opticalSize=52) else mark, LinearLayout.LayoutParams(dp(if (welcome) 78 else 72), dp(if (welcome) 59 else 55)))
         spacer(panel, 18)
-        val title = label(if (privateHome) b("Private tab", "Приватная вкладка") else "Horizon One", 28f,
+        val title = label(if (privateHome) b("Incognito tab", "Вкладка инкогнито") else "Horizon One", 28f,
             if (privateHome) colors.privateTint else colors.ink, true).apply { gravity = Gravity.CENTER }
         panel.addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         spacer(panel, 6)
@@ -1486,6 +1548,9 @@ internal class MainActivity : Activity() {
         }
     }
 
+    internal fun editingPage(): Boolean =
+        ::root.isInitialized && ViewCompat.getRootWindowInsets(root)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
     internal fun scrollChrome(show: Boolean) {
         if (immersive || setting("autoHide", "true") != "true" || addressOverlay != null || screen != "web") return
         if (show) revealControls()
@@ -1525,12 +1590,17 @@ internal class MainActivity : Activity() {
             else b("Unverified connection", "Соединение не подтверждено"), url)
         row(body, b("Copy address", "Копировать адрес"), symbol = "copy") { sheet?.dismiss(); copy(url) }
         row(body, b("Edit address", "Изменить адрес"), symbol = "search") { sheet?.dismiss(); addressSheet(url) }
+        if (!page.crashed && browser.completeClearAvailable() && Address.web(url)!=null) row(body,b("Clear site data","Очистить данные сайта"),symbol="trash") {
+            sheet?.dismiss()
+            if (!page.crashed && browser.visible===page) clearSite(page)
+        }
         showSheet(displayAddress(url), body)
     }
 
     internal fun fullScreen(page: Page) {
         if (page != browser.visible) return
         immersive = page.fullScreen
+        pip.fullScreen(page)
         pane.clipToOutline = !immersive
         val bars = WindowInsetsCompat.Type.systemBars()
         val controller = WindowCompat.getInsetsController(window, root)
@@ -1644,7 +1714,7 @@ internal class MainActivity : Activity() {
             }
             if (privateMode) {
                 if (query.isEmpty()) row(primary, b("Private search", "Приватный поиск"),
-                    b("Suggestions are off. Search with ", "Подсказки отключены. Поиск через ") + engineName(), "lock") {
+                    b("Suggestions are off. Search with ", "Подсказки отключены. Поиск через ") + engineName(), "incognito") {
                     editor.requestFocus()
                     WindowCompat.getInsetsController(window, editor).show(WindowInsetsCompat.Type.ime())
                 }
@@ -1778,6 +1848,16 @@ internal class MainActivity : Activity() {
     }
 
     internal fun defaultHome() {
+        if (privateMode) {
+            val item = privates.firstOrNull { it.id == active } ?: privates.firstOrNull()
+            active = item?.id
+            if (item != null && (item.url.isNotEmpty() || browser.get(item.id) != null)) {
+                browser.close(item.id)
+                put(item.copy(url = "", title = "", extra = ""), private = true)
+            }
+            if (screen != "home") go("home")
+            return
+        }
         active = null
         privateMode = false
         change("active", "")
@@ -1800,7 +1880,13 @@ internal class MainActivity : Activity() {
                 if (page.failure != 0) browser.retry(page, item.url) else page.session.reload()
             }
             actions += Triple("cookie", b("Content blocking", "Блокировка контента")) { blockingOptions(page) }
+            if (!page.crashed && browser.completeClearAvailable() && Address.web(item.url) != null)
+                actions += Triple("trash", b("Clear site data","Очистить данные сайта")) { clearSite(page) }
             actions += Triple("search", b("Find on page", "Найти на странице")) { findPage(page) }
+            if (!page.crashed && page.failure == 0) {
+                actions += Triple("media", b("Download video", "Скачать видео")) { videoPanel(page) }
+                if (!page.private) actions += Triple("archive", b("Save page offline", "Сохранить страницу офлайн")) { saveOffline(page) }
+            }
             actions += Triple("copy", b("Copy address", "Копировать адрес")) { copy(item.url) }
             actions += Triple("share", b("Share link", "Поделиться ссылкой")) { shareText(item.url) }
             if (!privateMode) actions += Triple("shortcut", b("Add shortcut", "Добавить ярлык")) { addPageShortcut(item) }
@@ -1814,12 +1900,13 @@ internal class MainActivity : Activity() {
         val scope = if (screen == "web") LayoutScope.WEB else LayoutScope.HOME
         val keys = buttons(scope)
         if ("home" !in keys && (screen != "home" || privateMode)) actions += Triple("home", b("Home", "Главная")) { defaultHome() }
-        if (privates.isNotEmpty()) actions += Triple("shield", b("End private session", "Завершить приватный сеанс")) {
+        if (privates.isNotEmpty()) actions += Triple("incognito", b("End private session", "Завершить приватный сеанс")) {
             confirm(b("Close all private tabs?", "Закрыть все приватные вкладки?"), "") {
                 endIncognito()
             }
         }
         if ("saved" !in keys && screen != "saved") actions += Triple("saved", b("Bookmarks", "Закладки")) { go("saved") }
+        if (scope == LayoutScope.HOME && !privateMode) actions += Triple("archive", b("Offline pages", "Офлайн-страницы")) { go("offline") }
         if (scope == LayoutScope.HOME) actions += Triple("sliders", b("Personalization", "Персонализация")) { go("personalization") }
         if ("settings" !in keys) actions += Triple("settings", b("Settings", "Настройки")) { go("settings") }
         for (key in scope.defaults - keys.toSet()) {
@@ -1832,13 +1919,13 @@ internal class MainActivity : Activity() {
             MenuAction(action.name, action.icon, 0, run = action.run)
         }
         contextActions("", quick + actions.map { (glyph, title, run) ->
-            MenuAction(title, glyph, if (glyph in listOf("home", "settings", "saved")) 2 else 1, glyph == "shield", run)
+            MenuAction(title, glyph, if (glyph in listOf("home", "settings", "saved")) 2 else 1, glyph == "incognito" || glyph == "trash", run)
         })
     }
 
     internal fun linkMenu(url: String) = contextActions(displayAddress(url), listOf(
         MenuAction(b("Open in new tab", "Открыть в новой вкладке"), "new") { newTab(url, active?.let(::tab)?.folder.orEmpty()) },
-        MenuAction(b("Open in background tab", "Открыть в фоновой вкладке"), "tabs") { newTab(url, active?.let(::tab)?.folder.orEmpty(), background = true) },
+        MenuAction(b("Open in background tab", "Открыть в фоновой вкладке"), "behind") { newTab(url, active?.let(::tab)?.folder.orEmpty(), background = true) },
         MenuAction(b("Copy link", "Копировать ссылку"), "copy", 1) { copy(url) },
         MenuAction(b("Share link", "Поделиться ссылкой"), "share", 1) { shareText(url) }
     ))
@@ -2030,7 +2117,9 @@ internal class MainActivity : Activity() {
             }
         }
         val available = android.graphics.Rect().also { root.getWindowVisibleDisplayFrame(it) }
-        val maxHeight = (available.height().takeIf { it > 0 } ?: root.height).let { (it * .74f).toInt().coerceAtLeast(dp(128)) }
+        val dockSpace = if (!anchored && screen == "web" && !immersive && !chromeHidden &&
+            !editingPage() && available.height() > chrome.height + dp(240)) chrome.height else 0
+        val maxHeight = ((available.height().takeIf { it > 0 } ?: root.height) - dockSpace).let { (it * .74f).toInt().coerceAtLeast(dp(128)) }
         val scroll = object : ScrollView(this) {
             override fun onMeasure(widthSpec: Int, heightSpec: Int) {
                 val limit = maxHeight - dp(if (anchored) 34 else 64)
@@ -2055,7 +2144,10 @@ internal class MainActivity : Activity() {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setWindowAnimations(0)
             setGravity(if (anchored) Gravity.TOP or Gravity.LEFT else Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-            if (!anchored) addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            if (!anchored) {
+                addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                attributes = attributes.apply { y = dockSpace }
+            }
             if (privateMode || this@MainActivity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
                 addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             setDimAmount(if (anchored) 0f else .24f)
@@ -2137,7 +2229,7 @@ internal class MainActivity : Activity() {
     }
 
     internal fun choices(title: String, values: List<Pair<String, String>>, selected: String,
-        badge: (String) -> View = { Symbol(this, "circle", colors.muted) }, choose: (String) -> Unit) {
+        badge: ((String) -> View)? = { Symbol(this, "circle", colors.muted) }, choose: (String) -> Unit) {
         val body = line(true)
         values.forEach { (key, name) ->
             val current = key == selected
@@ -2148,7 +2240,7 @@ internal class MainActivity : Activity() {
                 isSelected = current
                 setOnClickListener { sheet?.dismiss(); choose(key) }
             }
-            option.addView(badge(key), LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(7) })
+            if (badge != null) option.addView(badge(key), LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(7) })
             option.addView(label(name, 15f, bold = current), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             if (current) option.addView(Symbol(this, "check", colors.accent), LinearLayout.LayoutParams(dp(30), dp(30)))
             body.addView(option)
@@ -2213,35 +2305,57 @@ internal class MainActivity : Activity() {
     }
 
     private var noticeView: View? = null
+    private var dismissNotice: Runnable? = null
     private val clearNotice = Runnable {
+        dismissNotice?.let { noticeView?.removeCallbacks(it) }
+        dismissNotice=null
+        noticeView?.animate()?.cancel()
         (noticeView?.parent as? FrameLayout)?.removeView(noticeView)
         noticeView = null
     }
 
     internal fun notice(message: String, actionTitle: String? = null, action: (() -> Unit)? = null) {
-        if (!::root.isInitialized || isDestroyed) return
-        noticeView?.removeCallbacks(clearNotice)
+        if (!::root.isInitialized || isDestroyed || isInPictureInPictureMode) return
+        if (action==null && noticeView?.isAttachedToWindow==true && noticeView?.tag==message) return
         clearNotice.run()
         val banner = line().apply {
-            setPaddingRelative(dp(14), dp(9), dp(8), dp(9))
+            setPaddingRelative(dp(14), dp(10), dp(if (action == null) 14 else 8), dp(10))
             background = shape(colors.raised, dp(16).toFloat(), colors.line)
-            elevation = dp(5).toFloat()
+            elevation = dp(2).toFloat()
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
-        banner.addView(label(message, 14f).apply { setLineSpacing(dp(2).toFloat(), 1f) },
-            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        banner.addView(label(message, 14f).apply {
+            maxWidth = dp(if (action == null) 330 else 220)
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, 1f))
         if (actionTitle != null && action != null) banner.addView(button(actionTitle) {
-            banner.removeCallbacks(clearNotice)
             clearNotice.run()
             action()
         }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
-        root.addView(banner, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM).apply {
+        val surface = (sheet?.takeIf { it.isShowing }?.window?.decorView as? FrameLayout) ?: root
+        surface.addView(banner, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             marginStart = dp(16)
             marginEnd = dp(16)
-            bottomMargin = dp(16 + if (screen in primaryScreens || screen == "web") UI.navigation + 12 else 0)
+            bottomMargin = dp(16 + if (surface === root && !immersive && (screen in primaryScreens || screen == "web")) UI.navigation + 12 else 0)
         })
         noticeView = banner
-        banner.postDelayed(clearNotice, if (action == null) 4800 else 7800)
+        if (animate()) {
+            banner.alpha = 0f
+            banner.translationY = dp(6).toFloat()
+            banner.animate().alpha(1f).translationY(0f).setDuration(150).setInterpolator(UI.ease).start()
+        }
+        val timeout = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+            .getRecommendedTimeoutMillis(if (action == null) 2600 else 6400, if (action == null) 2 else 6)
+        if (action==null) banner.tag=message
+        val dismiss=Runnable {
+            if (noticeView === banner) {
+                if (animate()) banner.animate().alpha(0f).setDuration(140).withEndAction {
+                    if (noticeView === banner) clearNotice.run()
+                }.start() else clearNotice.run()
+            }
+        }
+        dismissNotice=dismiss
+        banner.postDelayed(dismiss, timeout.toLong())
     }
 
 }

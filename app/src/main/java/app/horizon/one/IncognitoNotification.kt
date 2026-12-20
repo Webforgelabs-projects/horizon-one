@@ -33,7 +33,7 @@ internal object IncognitoNotification {
         val action = PendingIntent.getBroadcast(activity, id, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         manager.notify(id, Notification.Builder(activity, channel)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.incognito)
             .setContentTitle(title)
             .setContentIntent(action)
             .addAction(Notification.Action.Builder(null, close, action).build())
