@@ -46,6 +46,8 @@ It combines a minimal interface with flexible tab organization, built-in content
 
 - **Personalization** — Customize the start page, wallpapers, search bar placement and navigation actions. Choose between light, dark and system themes.
 
+- **Liquid Glass** — An optional visual style featuring translucent surfaces, refined lighting and depth, available in both light and dark themes.
+
 - **Video downloader** — Detect and download supported video sources directly from web pages. DRM-protected content is not supported.
 
 - **Picture-in-Picture** — Watch supported videos in a floating window while using other applications.
