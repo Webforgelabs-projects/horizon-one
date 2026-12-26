@@ -82,7 +82,7 @@ internal fun MainActivity.navigationEditor() {
             view.setOnLongClickListener {
                 it.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                 val glyph = Symbol(this, actionIcon(key), colors.ink, opticalSize = 24).apply {
-                    background = shape(colors.surface, dp(24).toFloat(), colors.accent)
+                    background = material(colors.surface, dp(24).toFloat(), colors.accent)
                     layout(0, 0, dp(48), dp(48))
                 }
                 it.startDragAndDrop(null, View.DragShadowBuilder(glyph), ButtonDrag(key, area), 0)
@@ -126,7 +126,7 @@ internal fun MainActivity.navigationEditor() {
         val strip = line()
         val bar = line()
         val size = if (scope == LayoutScope.HOME) UI.navigation else 48
-        bar.background = shape(colors.surface, dp(size / 2).toFloat(), colors.line)
+        (if (modern) strip else bar).background = material(colors.surface, dp(size / 2).toFloat(), colors.line)
         for (key in keys) {
             val action = icon(actionIcon(key), actionName(key), opticalSize = if (size == 48) 24 else 28) {}
             bind(action, key)
@@ -134,13 +134,13 @@ internal fun MainActivity.navigationEditor() {
         }
         strip.addView(bar, LinearLayout.LayoutParams(0, dp(size), 1f))
         strip.addView(Symbol(this, "more", colors.muted).apply {
-            background = shape(colors.surface, dp(size / 2).toFloat(), colors.line)
+            if (!modern) background = material(colors.surface, dp(size / 2).toFloat(), colors.line)
         }, LinearLayout.LayoutParams(dp(size), dp(size)).apply { marginStart = dp(8) })
         area.addView(strip, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         spacer(area, 20)
         addText(area, b("Menu", "Меню"), 15f, muted = true, bold = true)
         val extra = line(true).apply {
-            background = shape(colors.surface, dp(16).toFloat(), colors.line)
+            background = material(colors.surface, dp(16).toFloat(), colors.line)
             clipToOutline = true
         }
         spacer(area, 8)

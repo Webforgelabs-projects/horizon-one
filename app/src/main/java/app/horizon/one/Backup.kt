@@ -22,7 +22,14 @@ internal object Backup {
     private const val byteLimit = 48 * 1024 * 1024
     private const val rounds = 600_000
     private val settings = mapOf(
+        "home.template" to setOf("classic","minimal","custom"),
+        "home.position" to setOf("top","bottom"),
+        "home.custom.name" to setOf("true","false"),
+        "home.custom.slogan" to setOf("true","false"),
+        "home.custom.shortcuts" to setOf("true","false"),
+        "home.custom.folders" to setOf("true","false"),
         "spaceLayout" to setOf("grid", "list"),
+        "interfaceStyle" to setOf("classic","modern"),
         "theme" to setOf("system", "light", "dark"),
         "language" to setOf("system", "en", "ru"),
         "animations" to setOf("true", "false"),
@@ -84,24 +91,38 @@ internal object Backup {
         }
     }
 
+    private fun valid(key:String, value:String):Boolean = when(key) {
+        "custom" -> value.length <= 4096 && Address.template(value)
+        "nav.home", "nav.web" -> value.length <= 128 &&
+            LayoutScope.entries.first { it.key==key }.decode(value).joinToString(",")==value
+        else -> settings[key]?.contains(value)==true
+    }
+
     private fun stream(output: OutputStream, store: Store, includeHistory: Boolean) {
         JsonWriter(output.writer(Charsets.UTF_8)).use { writer ->
             writer.beginObject().name("version").value(1L).name("settings").beginObject()
             store.settings().forEach { (key, value) ->
-                if (key in settings || key == "custom") writer.name(key).value(value)
+                if (valid(key,value)) writer.name(key).value(value)
             }
             writer.endObject().name("entries").beginArray()
+            var count = 0
             portableKinds.forEach { kind ->
                 store.entries(kind).forEach { item ->
+                    require(++count <= 100_000 && item.title.length <= 4096 && item.url.length <= 32768)
                     writer.beginObject().name("kind").value(item.kind).name("id").value(item.id)
                         .name("folder").value(item.folder).name("title").value(item.title)
-                        .name("url").value(item.url).name("order").value(item.order).endObject()
+                        .name("url").value(item.url).name("order").value(item.order)
+                    if (item.kind==TAB && item.extra=="desktop" ||
+                        item.kind==BOOKMARK_FOLDER && item.extra.startsWith("parent:")) writer.name("extra").value(item.extra)
+                    writer.endObject()
                 }
             }
             writer.endArray()
             if (includeHistory) {
                 writer.name("history").beginArray()
-                store.walkVisits { writer.beginObject().name("url").value(it.url).name("title").value(it.title)
+                count = 0
+                store.walkVisits { require(++count <= 250_000 && it.title.length <= 4096 && it.url.length <= 32768)
+                    writer.beginObject().name("url").value(it.url).name("title").value(it.title)
                     .name("date").value(it.date).endObject() }
                 writer.endArray()
             }
@@ -125,7 +146,7 @@ internal object Backup {
             else -> error("Unsupported backup")
         }
         return try {
-            parse(JSONObject(bytes.toString(Charsets.UTF_8)))
+            parse(JSONObject(bytes.decodeToString(throwOnInvalidSequence = true)))
         } finally {
             bytes.fill(0)
         }
@@ -135,8 +156,8 @@ internal object Backup {
         require(root.getInt("version") == 1)
         val prefs = root.getJSONObject("settings")
         val cleanSettings = prefs.keys().asSequence().associateWith {
-            val value = prefs.getString(it)
-            require(if (it == "custom") value.length <= 4096 && Address.template(value) else settings[it]?.contains(value) == true)
+            val value = prefs.get(it) as String
+            require(valid(it,value))
             value
         }
         require(cleanSettings["engine"] != "custom" || "custom" in cleanSettings)
@@ -148,10 +169,22 @@ internal object Backup {
             val raw = it.getString("url").also { url -> require(url.length <= 32768) }
             val url = if (raw.isEmpty() && kind in setOf(TAB, TAB_FOLDER, BOOKMARK_FOLDER)) "" else requireNotNull(Address.web(raw))
             require(kind !in setOf(TAB_FOLDER, BOOKMARK_FOLDER) || url.isEmpty())
-            Entry(kind, id, folder, title, url, it.getLong("order"))
+            val extra=it.optString("extra","")
+            require(extra.isEmpty() || kind==TAB && extra=="desktop" ||
+                kind==BOOKMARK_FOLDER && extra.startsWith("parent:") && extra.length in 8..71)
+            Entry(kind, id, folder, title, url, it.getLong("order"),extra)
         }
         val itemsById = items.associateBy(Entry::id)
         require(itemsById.size == items.size)
+        for (item in items.filter { it.kind==BOOKMARK_FOLDER }) {
+            var current=item
+            var depth=1
+            while (current.extra.isNotEmpty()) {
+                require(++depth<=96)
+                current=itemsById[current.extra.removePrefix("parent:")] ?: break
+                require(current.kind==BOOKMARK_FOLDER)
+            }
+        }
         items.filter { it.folder.isNotEmpty() }.forEach {
             val expected = when (it.kind) {
                 TAB -> TAB_FOLDER
@@ -160,6 +193,7 @@ internal object Backup {
             }
             require(itemsById[it.folder]?.kind == expected)
         }
+        require(!root.has("history") || root.optJSONArray("history") != null)
         val history = root.optJSONArray("history")?.objects(250_000)?.map {
             val url = requireNotNull(Address.web(it.getString("url").also { url -> require(url.length <= 32768) }))
             Visit(0, url, it.getString("title").also { title -> require(title.length <= 4096) }, it.getLong("date"))
@@ -178,7 +212,7 @@ internal object Backup {
         return bytes
     }
 
-    private fun boundedOutput(): ByteArrayOutputStream = object : ByteArrayOutputStream() {
+    internal fun boundedOutput(): ByteArrayOutputStream = object : ByteArrayOutputStream() {
         override fun write(value: Int) {
             require(size() < byteLimit - 64)
             super.write(value)

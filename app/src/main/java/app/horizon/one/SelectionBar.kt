@@ -25,7 +25,7 @@ internal class SelectionBar(
             val layout = line(true)
             pane.removeView(scroll)
             pane.addView(layout,FrameLayout.LayoutParams(MATCH_PARENT,MATCH_PARENT))
-            bar.background = shape(colors.surface,dp(14).toFloat())
+            bar.background = material(colors.surface,dp(14).toFloat())
             bar.visibility = View.GONE
             layout.addView(bar,LinearLayout.LayoutParams(MATCH_PARENT,WRAP_CONTENT).apply {
                 setMargins(dp(UI.gutter),dp(16),dp(UI.gutter),0)
@@ -72,7 +72,7 @@ internal class SelectionBar(
     private fun paint(id:String,card:LinearLayout) = with(host) {
         val checked=id in selected
         card.isSelected=checked
-        card.background=focusSurface(if(checked) colors.selected else 0,dp(15).toFloat(),colors.ink)
+        card.background=interactive(if(checked) colors.selected else 0,dp(15).toFloat(),colors.ink)
         val controls=card.getChildAt(2) as FrameLayout
         controls.getChildAt(0).visibility=if(selecting) View.GONE else View.VISIBLE
         val marker=controls.getChildAt(1) as FrameLayout

@@ -333,6 +333,7 @@ internal class SettingSwitch(
 ) : android.widget.CompoundButton(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val track = RectF()
+    private val modern = (context as? MainActivity)?.modern == true
     private var fraction = 0f
     private var animator: ValueAnimator? = null
 
@@ -380,6 +381,17 @@ internal class SettingSwitch(
         val d = resources.displayMetrics.density
         val x = width / 2f
         val y = height / 2f
+        if (modern) {
+            track.set(x - 21*d,y - 12*d,x + 21*d,y + 12*d)
+            paint.color = ColorUtils.blendARGB(if (dark) 0xff464951.toInt() else 0xffc6cad4.toInt(),palette.accent,fraction)
+            canvas.drawRoundRect(track,12*d,12*d,paint)
+            val cx = x + (fraction * 18 - 9) * d * if (layoutDirection == LAYOUT_DIRECTION_RTL) -1 else 1
+            paint.color = 0x32000000
+            canvas.drawCircle(cx,y+d,10*d,paint)
+            paint.color = if (dark) ColorUtils.blendARGB(Color.WHITE,palette.onAccent,fraction) else Color.WHITE
+            canvas.drawCircle(cx,y,9.6f*d,paint)
+            return
+        }
         track.set(x - 19 * d, y - 11 * d, x + 19 * d, y + 11 * d)
         val off = if (dark) 0xff424652.toInt() else 0xffd8dae1.toInt()
         paint.color = androidx.core.graphics.ColorUtils.blendARGB(off, palette.accent, fraction)

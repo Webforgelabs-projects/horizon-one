@@ -203,15 +203,36 @@ internal class Store(context: Context) : SQLiteOpenHelper(context, "horizon.db",
         if (replace) {
             writableDatabase.delete("entries", "kind IN ('tab','tabFolder','bookmark','bookmarkFolder','shortcut')", null)
             if (backup.history != null) clearHistory()
-            writableDatabase.delete("settings", "name NOT IN ('welcome','active')", null)
+            // Preserve local preferences omitted by older or partial backups.
             backup.settings.forEach(::set)
         } else {
             val existing = settings()
             backup.settings.filterKeys { it !in existing }.forEach(::set)
         }
-        val ids = backup.entries.associate { it.id to UUID.randomUUID().toString() }
-        backup.entries.forEach { put(it.copy(id = ids.getValue(it.id), folder = ids[it.folder].orEmpty())) }
-        backup.history?.forEach { insertVisit(it.url, it.title, it.date) }
+        val ids = mutableMapOf<String,String>()
+        val available = if (replace) emptyMap() else portableKinds.flatMap(::entries)
+            .groupBy { it.copy(id="") }.mapValues { java.util.ArrayDeque(it.value) }
+        val source = backup.entries.associateBy(Entry::id)
+        fun restoreItem(item:Entry):String = ids.getOrPut(item.id) {
+            val folder = source[item.folder]?.let(::restoreItem).orEmpty()
+            val extra = if(item.kind==BOOKMARK_FOLDER && item.extra.startsWith("parent:"))
+                source[item.extra.removePrefix("parent:")]?.let { "parent:"+restoreItem(it) }.orEmpty()
+                else item.extra
+            val key = item.copy(id="",folder=folder,extra=extra)
+            available[key]?.pollFirst()?.id ?: key.copy(id=UUID.randomUUID().toString()).also(::put).id
+        }
+        backup.entries.forEach { restoreItem(it) }
+        backup.history?.let { visits ->
+            val counts = if (replace) mutableMapOf() else visits.groupingBy { it }.eachCount().mapValues { 0 }.toMutableMap()
+            if (!replace) walkVisits { old ->
+                val key=old.copy(id=0)
+                counts[key]?.let { counts[key]=it+1 }
+            }
+            visits.forEach {
+                val n=counts[it] ?: 0
+                if(n>0) counts[it]=n-1 else insertVisit(it.url,it.title,it.date)
+            }
+        }
         prune(historyLimit())
     }
 

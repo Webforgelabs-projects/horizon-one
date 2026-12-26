@@ -14,7 +14,7 @@ import java.util.Locale
 internal fun MainActivity.filter(parent: LinearLayout, hint: String, initial: String = searchText, apply: (String) -> Unit): EditText {
     val field = field(hint, initial)
     field.onTextChanged(apply)
-    val pill = line().apply { background = shape(colors.surface, dp(24).toFloat(), colors.line) }
+    val pill = line().apply { background = material(colors.surface, dp(24).toFloat(), colors.line) }
     pill.addView(Symbol(this, "search", colors.muted), LinearLayout.LayoutParams(dp(44), dp(48)))
     field.background = null
     field.setPadding(0, dp(8), dp(12), dp(8))
@@ -50,10 +50,10 @@ internal fun MainActivity.tabList() {
     spacer(body, 10)
 
     val modes = android.widget.FrameLayout(this).apply {
-        background = shape(colors.surface, dp(15).toFloat())
+        background = material(colors.surface, dp(15).toFloat())
     }
     val marker = View(this).apply {
-        background = shape(colors.raised, dp(12).toFloat(), colors.line)
+        background = material(colors.raised, dp(12).toFloat(), colors.line)
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
     modes.addView(marker, android.widget.FrameLayout.LayoutParams(0, dp(38), android.view.Gravity.CENTER_VERTICAL))
@@ -92,7 +92,7 @@ internal fun MainActivity.tabList() {
         segments.addView(label(title, 14f, bold = true).apply {
             gravity = android.view.Gravity.CENTER
             minimumHeight = dp(UI.touch)
-            foreground = focusSurface(android.graphics.Color.TRANSPARENT, dp(13).toFloat(), colors.ink)
+            foreground = interactive(android.graphics.Color.TRANSPARENT, dp(13).toFloat(), colors.ink)
             setOnClickListener {
                 if (mode == privateMode || mode && !allowPrivate()) return@setOnClickListener
                 privateMode = mode
@@ -136,7 +136,7 @@ internal fun MainActivity.tabList() {
         }
         contextActions(b("Tabs", "Вкладки"), actions)
     })
-    val tools = line().apply { background = shape(colors.surface, dp(14).toFloat()) }
+    val tools = line().apply { background = material(colors.surface, dp(14).toFloat()) }
     val counter = label("", 15f, bold = true).apply { setPaddingRelative(dp(12), 0, 0, 0) }
     tools.addView(counter, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
     tools.addView(icon("check", b("Select all tabs", "Выбрать все вкладки")) {
@@ -230,7 +230,7 @@ private fun MainActivity.populateTabs(target: LinearLayout, items: List<Entry>, 
         val children = grouped[folder.id].orEmpty()
         val isCollapsed = folder.id in collapsed && searchText.isEmpty() && currentFolder.isEmpty()
         val group = line().apply {
-            background = focusSurface(colors.surface, dp(14).toFloat(), colors.ink)
+            background = interactive(colors.surface, dp(14).toFloat(), colors.ink)
             setPaddingRelative(dp(6), 0, 0, 0)
         }
         group.transitionName = "drop-${folder.id}"
@@ -390,7 +390,7 @@ private fun MainActivity.tabCard(item: Entry, compact: Boolean): LinearLayout {
     val current = active == item.id
     val card = line(true).apply {
         transitionName = "tab-${item.id}"
-        background = focusSurface(if (chosen || current) colors.selected else colors.surface, dp(16).toFloat(), colors.ink,
+        background = interactive(if (chosen || current) colors.selected else colors.surface, dp(16).toFloat(), colors.ink,
             if (current) colors.accent else colors.line)
         setPadding(dp(8), 0, dp(8), dp(if (compact) 0 else 4))
         isSelected = current || chosen
@@ -427,7 +427,7 @@ private fun MainActivity.tabCard(item: Entry, compact: Boolean): LinearLayout {
     card.tag = TabBinding(item, current) {
         val checked = item.id in selected
         card.isSelected = current || checked
-        card.background = focusSurface(if (checked || current) colors.selected else colors.surface,
+        card.background = interactive(if (checked || current) colors.selected else colors.surface,
             dp(16).toFloat(), colors.ink, if (checked || current) colors.accent else colors.line)
         close.glyph(if (!selecting) "close" else if (checked) "check" else "circle")
         close.contentDescription = if (selecting) b("Select tab", "Выбрать вкладку") else b("Close tab", "Закрыть вкладку")
@@ -439,7 +439,7 @@ private fun MainActivity.tabCard(item: Entry, compact: Boolean): LinearLayout {
         val image = if (private) null else previews[item.id]
         val preview = android.widget.FrameLayout(this).apply {
             transitionName = "preview-${item.id}"
-            background = shape(colors.raised, dp(10).toFloat())
+            background = material(colors.raised, dp(10).toFloat())
             clipToOutline = true
         }
         if (image != null) {
@@ -702,7 +702,7 @@ internal fun MainActivity.historyList() {
     val selection = linkedSetOf<Long>()
     val rows = linkedMapOf<Long, View>()
     val toolbar = line().apply {
-        background = shape(colors.surface, dp(14).toFloat())
+        background = material(colors.surface, dp(14).toFloat())
         visibility = View.GONE
     }
     toolbar.addView(icon("close", b("Cancel selection", "Отменить выбор"), opticalSize = 21) { cancelHistorySelection?.invoke() })
@@ -738,7 +738,7 @@ internal fun MainActivity.historyList() {
                     (this as android.widget.FrameLayout).getChildAt(0).visibility = if (card.isSelected) View.VISIBLE else View.INVISIBLE
                 }
             }
-            background = focusSurface(if (isSelected) colors.selected else 0, dp(15).toFloat(), colors.ink)
+            background = interactive(if (isSelected) colors.selected else 0, dp(15).toFloat(), colors.ink)
         }
     }
     fun refreshSelection() {
@@ -791,7 +791,7 @@ internal fun MainActivity.historyList() {
     val pending = mutableListOf<Visit>()
     val undo = line().apply {
         setPadding(dp(12), dp(3), dp(6), dp(3))
-        background = shape(colors.raised, dp(18).toFloat(), colors.line)
+        background = material(colors.raised, dp(18).toFloat(), colors.line)
         elevation = dp(3).toFloat()
         visibility = View.GONE
     }

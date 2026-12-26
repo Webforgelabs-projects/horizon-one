@@ -70,7 +70,7 @@ internal fun MainActivity.preference(
 internal fun MainActivity.preferenceRow(title: String, symbol: String) = line().apply {
     minimumHeight = dp(52)
     setPaddingRelative(dp(12), dp(5), dp(8), dp(5))
-    background = focusSurface(android.graphics.Color.TRANSPARENT, dp(10).toFloat(), colors.ink)
+    background = interactive(android.graphics.Color.TRANSPARENT, dp(10).toFloat(), colors.ink)
     addView(preferenceBadge(symbol), LinearLayout.LayoutParams(dp(29), dp(29)).apply { marginEnd = dp(10) })
     addView(label(title, 15f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
 }
@@ -91,7 +91,8 @@ internal fun MainActivity.preferenceBadge(symbol: String): android.view.View {
     val tint = if (dark()) androidx.core.graphics.ColorUtils.blendARGB(tone, colors.bg, .06f) else tone
     return android.widget.FrameLayout(this).apply {
         val glyph = Symbol(this@preferenceBadge, symbol, android.graphics.Color.WHITE, opticalSize = 18).apply {
-            background = android.graphics.drawable.GradientDrawable(
+            background = if (modern) material(tint,dp(6).toFloat(),layer=Layer.LENS)
+            else android.graphics.drawable.GradientDrawable(
                 android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
                 intArrayOf(androidx.core.graphics.ColorUtils.blendARGB(tint, android.graphics.Color.WHITE, .12f), tint)
             ).apply { cornerRadius = dp(8).toFloat() }
@@ -106,14 +107,14 @@ internal fun MainActivity.addPreference(parent: LinearLayout, row: LinearLayout)
         parent.addView(android.view.View(this).apply {
             setBackgroundColor(colors.line)
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)).apply { marginStart = dp(51); marginEnd = dp(10) })
+        }, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)).apply { marginStart = dp(51); marginEnd = dp(if (modern) 16 else 10) })
     }
     parent.addView(row, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 }
 
 internal fun MainActivity.settings() {
     val body = scroll()
-    body.setBackgroundColor(if (dark()) colors.bg else colors.surface)
+    body.setBackgroundColor(if (modern || dark()) colors.bg else colors.surface)
     var parent = body
     val navigation = line()
     navigation.addView(icon("back", b("Back", "Назад")) { back() }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = -dp(10) })
@@ -122,13 +123,13 @@ internal fun MainActivity.settings() {
     spacer(body, 6)
     fun section(name: String) {
         spacer(body, 21)
-        addText(body, name, 13f, muted = true, bold = true).apply {
+        addText(body, name, if (modern) 17f else 13f, muted = !modern, bold = true).apply {
             letterSpacing = .015f
             setPaddingRelative(dp(12), 0, 0, 0)
         }
         spacer(body, 8)
         parent = line(true).apply {
-            background = shape(if (dark()) colors.surface else colors.bg, dp(16).toFloat())
+            background = material(if (modern || dark()) colors.surface else colors.bg, dp(16).toFloat())
             clipToOutline = true
         }
         body.addView(parent, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -299,7 +300,7 @@ internal fun MainActivity.settings() {
 
     spacer(body, 24)
     parent = line(true).apply {
-        background = shape(if (dark()) colors.surface else colors.bg, dp(16).toFloat())
+        background = material(if (modern || dark()) colors.surface else colors.bg, dp(16).toFloat())
     }
     body.addView(parent, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     preference(parent, b("About", "О приложении"), symbol = "about") { go("about") }
@@ -307,7 +308,7 @@ internal fun MainActivity.settings() {
 
 internal fun MainActivity.about() {
     val body = scroll()
-    body.setBackgroundColor(if (dark()) colors.bg else colors.surface)
+    body.setBackgroundColor(if (modern || dark()) colors.bg else colors.surface)
     heading(body, b("About", "О приложении"))
     val center = android.view.Gravity.CENTER
     val info = line(true).apply { gravity = center }
@@ -326,7 +327,7 @@ internal fun MainActivity.about() {
     addText(info, "Webforgelabs · $version", 13f, muted = true).gravity = center
     fun group() = line(true).also {
         spacer(body, 24)
-        it.background = shape(if (dark()) colors.surface else colors.bg, dp(16).toFloat())
+        it.background = material(if (modern || dark()) colors.surface else colors.bg, dp(16).toFloat())
         body.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
     val links = group()

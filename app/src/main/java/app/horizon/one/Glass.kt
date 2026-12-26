@@ -26,7 +26,8 @@ internal class GlassBackdrop(
     private val dark: Boolean,
     cornerDp: Int,
     private val frozen: Boolean = false,
-    private val dock: Boolean = false
+    private val dock: Boolean = false,
+    private val modern: Boolean = false
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val radius = cornerDp * density
@@ -93,10 +94,12 @@ internal class GlassBackdrop(
         outline.rewind()
         outline.addRoundRect(bounds, radius, radius, Path.Direction.CW)
         if (w > 0 && h > 0) {
-            sheen = LinearGradient(0f, 0f, w * .7f, h.toFloat(),
-                if (dark) 0x13ffffff else 0x43ffffff, Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            sheen = if (modern && !dark) daylight(h.toFloat()) else LinearGradient(0f, 0f, w * .7f, h.toFloat(),
+                if (modern && dark) 0x33ffffff else if (dark) 0x13ffffff else 0x43ffffff, Color.TRANSPARENT, Shader.TileMode.CLAMP)
             edge = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(),
-                if (dark) intArrayOf(0x42ffffff, 0x13ffffff, 0x28ffffff)
+                if (modern && dark) intArrayOf(0x92ffffff.toInt(),0x11ffffff,0x56ffffff)
+                else if (modern) intArrayOf(0x70ffffff,0x37576c88,0x49576c88)
+                else if (dark) intArrayOf(0x42ffffff, 0x13ffffff, 0x28ffffff)
                 else intArrayOf(0xbaffffff.toInt(), 0x16485165, 0x43485165),
                 floatArrayOf(0f, .46f, 1f), Shader.TileMode.CLAMP)
         }
@@ -124,12 +127,15 @@ internal class GlassBackdrop(
             } else canvas.drawBitmap(image, null, bounds, imagePaint)
         }
         paint.color = when {
+            modern && !dark -> if (image == null || frozen) 0xf6edf3fc.toInt() else 0xcaf5f9ff.toInt()
+            image == null && modern -> palette.surface
             image == null -> if (dark) palette.raised else palette.bg
             dark -> if (frozen) 0xf51b1c20.toInt() else 0xb81b1c20.toInt()
             else -> if (frozen) 0xf6ffffff.toInt() else 0xbcffffff.toInt()
         }
         canvas.drawRect(bounds, paint)
         paint.alpha = 255
+        if (modern) paint.alpha = if (dark) 178 else 205
         paint.shader = sheen
         canvas.drawRect(bounds, paint)
         paint.shader = null
@@ -137,7 +143,7 @@ internal class GlassBackdrop(
 
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = density * .85f
-        paint.alpha = if (dock) 140 else 255
+        paint.alpha = if (modern) 255 else if (dock) 140 else 255
         paint.shader = edge
         canvas.drawPath(outline, paint)
         paint.shader = null

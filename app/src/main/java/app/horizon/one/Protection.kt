@@ -59,7 +59,7 @@ internal fun MainActivity.dashboard() {
         if (policy.trackers) b("Trackers","Трекеры") else null).joinToString(" · ")
     val box = line(true).apply {
         setPadding(dp(18),dp(18),dp(18),dp(18))
-        background = shape(colors.surface,dp(20).toFloat())
+        background = material(colors.surface,dp(20).toFloat())
     }
     body.addView(box)
     addText(box,status.ifEmpty { b("Network blocking off","Сетевая блокировка выключена") },14f,muted=true)

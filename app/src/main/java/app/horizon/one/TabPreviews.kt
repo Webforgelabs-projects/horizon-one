@@ -120,7 +120,7 @@ internal class PageMotion {
         val crop = android.graphics.RectF()
         val path = android.graphics.Path()
         val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG)
-        val radius = host.dp(10).toFloat()
+        val radius = host.dp(if (host.modern) 14 else 10).toFloat()
         val layer = object : View(host) {
             var fraction = 0f
             override fun onDraw(canvas: Canvas) {

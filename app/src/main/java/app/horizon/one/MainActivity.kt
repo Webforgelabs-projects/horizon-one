@@ -211,7 +211,7 @@ internal class MainActivity : Activity() {
             return
         }
         if (screen == "web" && browser.visible?.session?.hasFocus() == true &&
-            colors == Palette.forTheme(dark()) && addressOverlay == null && browser.visible?.crashed == false) {
+            colors == interfacePalette(dark(),modern) && addressOverlay == null && browser.visible?.crashed == false) {
             controlsSnapshot = -1L
             updateWeb()
             root.requestApplyInsets()
@@ -569,7 +569,7 @@ internal class MainActivity : Activity() {
         }
         val scrollOffset = screenScroll?.scrollY?.takeIf { previous == screen } ?: 0
         val oldPane = if (::pane.isInitialized) pane else null
-        val nextColors = Palette.forTheme(dark())
+        val nextColors = interfacePalette(dark(),modern)
         val primary = screen in primaryScreens
         val sharedStage = stage?.takeIf { primary && previous in primaryScreens && colors == nextColors && !configurationChanged }
         val reuseSettings = screen == "settings" && previous == screen && oldPane != null
@@ -686,6 +686,10 @@ internal class MainActivity : Activity() {
             textSize = size
             setTextColor(ink)
             typeface = Typeface.create(if (bold) "sans-serif-medium" else "sans-serif", Typeface.NORMAL)
+            if (modern && bold) {
+                typeface = Typeface.create(Typeface.DEFAULT, if (size >= 23f) 700 else 590, false)
+                letterSpacing = if (size >= 23f) -.032f else -.012f
+            }
             includeFontPadding = false
         }
 
@@ -694,7 +698,7 @@ internal class MainActivity : Activity() {
             minHeight = dp(48)
             gravity = Gravity.CENTER
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = focusSurface(if (primary) colors.ink else colors.surface, dp(14).toFloat(), colors.ink)
+            background = interactive(if (primary) colors.ink else colors.surface, dp(14).toFloat(), colors.ink)
             setOnClickListener { run() }
         }
 
@@ -703,7 +707,7 @@ internal class MainActivity : Activity() {
             contentDescription = description
             minimumHeight = dp(48)
             minimumWidth = dp(48)
-            background = focusSurface(if (active) colors.selected else Color.TRANSPARENT, dp(12).toFloat(), colors.ink)
+            background = interactive(if (active) colors.selected else Color.TRANSPARENT, dp(12).toFloat(), colors.ink)
             isEnabled = enabled
             alpha = if (enabled) 1f else .4f
             setOnClickListener { if (enabled) { menuAnchor = it; run() } }
@@ -736,7 +740,7 @@ internal class MainActivity : Activity() {
         setText(value)
         minHeight = dp(50)
         setPadding(dp(14), dp(11), dp(14), dp(11))
-        background = shape(colors.raised, dp(13).toFloat(), colors.line)
+        background = material(colors.raised, dp(13).toFloat(), colors.line)
     }
 
     internal fun scroll(): LinearLayout {
@@ -767,7 +771,7 @@ internal class MainActivity : Activity() {
         val card = line().apply {
             minimumHeight = dp(52)
             setPadding(dp(10), dp(4), if (menu == null) dp(10) else 0, dp(4))
-            background = focusSurface(android.graphics.Color.TRANSPARENT, dp(12).toFloat(), colors.ink)
+            background = interactive(android.graphics.Color.TRANSPARENT, dp(12).toFloat(), colors.ink)
         }
         val iconSize = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(8) }
         if (favicon.isNotBlank()) card.addView(siteIconView(favicon), iconSize)
@@ -794,7 +798,7 @@ internal class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(16), dp(24), dp(16), dp(16))
         }
-        box.addView(Symbol(this, glyph, colors.accent).apply { background = shape(colors.surface, dp(14).toFloat()) }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        box.addView(Symbol(this, glyph, colors.accent).apply { background = material(colors.surface, dp(14).toFloat()) }, LinearLayout.LayoutParams(dp(44), dp(44)))
         spacer(box, 8)
         addText(box, title, 16f, bold = true).gravity = Gravity.CENTER
         if (detail.isNotEmpty()) {
@@ -831,12 +835,12 @@ internal class MainActivity : Activity() {
         }
         if (brand != null) {
             if (size >= 48) return engineBadge(brand, size - 22).apply {
-                background = shape(colors.surface, dp(15).toFloat())
+                background = material(colors.surface, dp(15).toFloat())
             }
             return engineBadge(brand, minOf(size, 20))
         }
         val tile = FrameLayout(this).apply {
-            background = shape(colors.surface, dp(if (size >= 48) 15 else 11).toFloat())
+            background = material(colors.surface, dp(if (size >= 48) 15 else 11).toFloat())
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         }
         tile.addView(Symbol(this, "site", colors.accent), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -872,7 +876,8 @@ internal class MainActivity : Activity() {
         val capture = if (privateMode || window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0) null else source
         val sheetSurface = source === root
         val sample = if (capture != null && sheetSurface && screen == "web") pane else capture
-        val backdrop = GlassBackdrop(this, sample, colors, dark(), radius, sheetSurface, dock)
+        val corner = if (modern && sheetSurface) radius + 4 else radius
+        val backdrop = GlassBackdrop(this, sample, colors, dark(), corner, sheetSurface, dock, modern)
         return object : FrameLayout(this) {
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -886,7 +891,7 @@ internal class MainActivity : Activity() {
             addView(content, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             outlineProvider = object : android.view.ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: android.graphics.Outline) {
-                    outline.setRoundRect(0, 0, view.width, view.height, dp(radius).toFloat())
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(corner).toFloat())
                 }
             }
             clipToOutline = sheetSurface
@@ -914,7 +919,8 @@ internal class MainActivity : Activity() {
         }
         val cluster = FrameLayout(this)
         val indicator = if (hasSelection) View(this).apply {
-            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            background = if (modern) material(colors.selected, dp(size / 2).toFloat(), layer = Layer.LENS)
+            else GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 if (dark()) intArrayOf(0x28ffffff, 0x15ffffff) else intArrayOf(0x110f253a, 0x070f253a)).apply {
                 cornerRadius = dp(size / 2).toFloat()
             }
@@ -933,6 +939,17 @@ internal class MainActivity : Activity() {
             if (indicator.layoutParams.width != desired) indicator.layoutParams = indicator.layoutParams.apply { width = desired }
         }
         cluster.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        if (modern) {
+            val strip = line()
+            strip.addView(cluster, LinearLayout.LayoutParams(0, dp(size), 1f))
+            strip.addView(View(this).apply { setBackgroundColor(colors.line) }, 1, dp(22))
+            strip.addView(icon("more", b("Menu", "Меню"), opticalSize = if (web) 24 else 28) { menu() },
+                dp(size), dp(size))
+            val shell = glassPanel(strip, size / 2, source, dock = true)
+            val width = minOf(430, (resources.configuration.screenWidthDp - edge * 2).coerceAtLeast(1))
+            container.addView(shell, LinearLayout.LayoutParams(dp(width), dp(size)))
+            return Dock(container, bar, indicator, listOf(shell.getChildAt(0) as GlassBackdrop))
+        }
         val capsule = glassPanel(cluster, size / 2, source, dock = true)
         val menu = glassPanel(icon("more", b("Menu", "Меню"), opticalSize = if (web) 24 else 28) { menu() }.apply {
             minimumHeight = dp(size)
@@ -1030,8 +1047,8 @@ internal class MainActivity : Activity() {
         val panel = line(true).apply { gravity = Gravity.CENTER_HORIZONTAL }
         val mark = Mark(this, dark())
         panel.addView(if (privateHome) Symbol(this,"incognito",colors.privateTint,opticalSize=52) else mark, LinearLayout.LayoutParams(dp(if (welcome) 78 else 72), dp(if (welcome) 59 else 55)))
-        spacer(panel, 18)
-        val title = label(if (privateHome) b("Incognito tab", "Вкладка инкогнито") else "Horizon One", 28f,
+        spacer(panel, if (modern) 14 else 18)
+        val title = label(if (privateHome) b("Incognito tab", "Вкладка инкогнито") else "Horizon One", if (modern && !privateHome) 31f else 28f,
             if (privateHome) colors.privateTint else colors.ink, true).apply { gravity = Gravity.CENTER }
         panel.addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         spacer(panel, 6)
@@ -1053,6 +1070,7 @@ internal class MainActivity : Activity() {
 
     private fun home() {
         val body = scroll()
+        if (modern) pane.background = HorizonLight(colors.bg, if (privateMode) colors.privateTint else colors.accent, dark())
         if (!privateMode) bindWallpaper(pane)
         val bottom = bottomSearch()
         if (bottom) {
@@ -1100,7 +1118,7 @@ internal class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(dp((widthDp - 52).coerceIn(1, 460)), WRAP_CONTENT).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
-            background = focusSurface(colors.surface, dp(28).toFloat(), colors.ink, colors.line)
+            background = interactive(colors.surface, dp(28).toFloat(), colors.ink, colors.line)
         }
         if (privateHome) return
         if (layout.shortcuts) shortcutGrid(body, widthDp, preview)
@@ -1115,7 +1133,12 @@ internal class MainActivity : Activity() {
             line(true).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 val graphic = item?.let { siteIconView(it.url, size) } ?: Symbol(this@MainActivity, "new", colors.accent).apply {
-                    background = shape(colors.surface, dp(15).toFloat())
+                    background = material(colors.surface, dp(15).toFloat())
+                }
+                if (modern) {
+                    graphic.background = material(colors.surface,dp(15).toFloat(),layer=Layer.LENS)
+                    graphic.elevation = dp(2).toFloat()
+                    graphic.outlineSpotShadowColor = 0x44445069
                 }
                 addView(graphic, LinearLayout.LayoutParams(dp(size), dp(size)))
                 val title = item?.title ?: b("Add", "Добавить")
@@ -1125,7 +1148,7 @@ internal class MainActivity : Activity() {
                     ellipsize = TextUtils.TruncateAt.END
                 }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(7) })
                 minimumHeight = dp(82)
-                background = focusSurface(Color.TRANSPARENT, dp(14).toFloat(), colors.ink)
+                background = interactive(Color.TRANSPARENT, dp(14).toFloat(), colors.ink)
                 setOnClickListener { if (item == null) editShortcut(null) else navigate(item.url) }
                 if (item != null) setOnLongClickListener {
                     performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
@@ -1159,7 +1182,7 @@ internal class MainActivity : Activity() {
                         gravity = if (squares) Gravity.START else Gravity.CENTER_VERTICAL
                         minimumHeight = dp(if (squares) 96 else 64)
                         setPadding(dp(12), dp(10), dp(12), dp(10))
-                        background = focusSurface(colors.surface, dp(UI.card).toFloat(), colors.ink)
+                        background = interactive(colors.surface, dp(UI.card).toFloat(), colors.ink)
                         val mark = folderMark()
                         if (squares) {
                             val top = line()
@@ -1210,7 +1233,14 @@ internal class MainActivity : Activity() {
     private fun searchPill(body: LinearLayout, preview: Boolean) {
         val search = line().apply {
             setPadding(dp(6), 0, dp(3), 0)
-            background = focusSurface(colors.surface, dp(16).toFloat(), colors.ink, colors.line)
+            background = interactive(colors.surface, dp(16).toFloat(), colors.ink, colors.line, Layer.FIELD)
+            if (modern) {
+                elevation = dp(4).toFloat()
+                outlineSpotShadowColor = 0x44334365
+                outlineAmbientShadowColor = 0x44334365
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(9),0,dp(4),0)
+            }
             minimumHeight = dp(UI.search)
             setOnClickListener { addressSheet("") }
         }
@@ -1220,7 +1250,9 @@ internal class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         val indicator = FrameLayout(this).apply {
-            background = focusSurface(Color.TRANSPARENT, dp(15).toFloat(), colors.ink)
+            background = interactive(Color.TRANSPARENT, dp(15).toFloat(), colors.ink)
+            if (modern) background = android.graphics.drawable.InsetDrawable(
+                material(colors.raised,dp(17).toFloat(),layer=Layer.LENS),dp(5))
             setOnClickListener { engineOptions() }
         }
         if (preview) indicator.addView(engineBadge(engineName()), FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -1282,7 +1314,7 @@ internal class MainActivity : Activity() {
                         line(true).apply {
                             gravity = Gravity.CENTER_HORIZONTAL
                             setPadding(dp(5), dp(10), dp(5), dp(10))
-                            background = focusSurface(if (chosen) colors.selected else colors.surface,
+                            background = interactive(if (chosen) colors.selected else colors.surface,
                                 dp(16).toFloat(), colors.ink, if (chosen) colors.accent else colors.line)
                             val preview = line(true).apply {
                                 gravity = Gravity.CENTER_HORIZONTAL
@@ -1317,13 +1349,13 @@ internal class MainActivity : Activity() {
                     next(action = ::advance)
                 }
                 2 -> {
-                    val choices = line(true).apply { background = shape(colors.surface, dp(16).toFloat()) }
+                    val choices = line(true).apply { background = material(colors.surface, dp(16).toFloat()) }
                     val markers = mutableMapOf<String, View>()
                     Address.engines.keys.forEach { name ->
                         val chosen = setting("engine", "Google") == name
                         val option = line().apply {
                             minimumHeight = dp(48)
-                            background = focusSurface(Color.TRANSPARENT, dp(13).toFloat(), colors.ink)
+                            background = interactive(Color.TRANSPARENT, dp(13).toFloat(), colors.ink)
                             setPaddingRelative(dp(6), 0, dp(10), 0)
                             isSelected = chosen
                         }
@@ -1350,7 +1382,7 @@ internal class MainActivity : Activity() {
                 }
                 else -> {
                     val preview = line(true).apply {
-                        background = shape(colors.surface, dp(22).toFloat(), colors.line)
+                        background = material(colors.surface, dp(22).toFloat(), colors.line)
                         setPaddingRelative(dp(10), dp(14), dp(10), dp(12))
                     }
                     empty(preview, b("Open links in Horizon One", "Открывайте ссылки в Horizon One"),
@@ -1637,7 +1669,7 @@ internal class MainActivity : Activity() {
         val entry = line()
 
         val pill = line().apply {
-            background = shape(colors.surface, dp(17).toFloat(), colors.line)
+            background = material(colors.surface, dp(17).toFloat(), colors.line, Layer.FIELD)
         }
         val editor = field(b("Search or enter address", "Поиск или адрес"), url).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
@@ -2213,7 +2245,7 @@ internal class MainActivity : Activity() {
             val item = line().apply {
                 minimumHeight = dp(48)
                 setPaddingRelative(dp(9), dp(4), dp(12), dp(4))
-                background = focusSurface(Color.TRANSPARENT, dp(9).toFloat(), ink)
+                background = interactive(Color.TRANSPARENT, dp(9).toFloat(), ink)
                 setOnClickListener { sheet?.dismiss(); action.run() }
             }
             item.addView(Symbol(this, action.glyph, ink, opticalSize = 20),
@@ -2236,7 +2268,7 @@ internal class MainActivity : Activity() {
             val option = line().apply {
                 minimumHeight = dp(49)
                 setPaddingRelative(dp(4), dp(3), dp(8), dp(3))
-                background = focusSurface(if (current) colors.selected else Color.TRANSPARENT, dp(12).toFloat(), colors.ink)
+                background = interactive(if (current) colors.selected else Color.TRANSPARENT, dp(12).toFloat(), colors.ink)
                 isSelected = current
                 setOnClickListener { sheet?.dismiss(); choose(key) }
             }
@@ -2270,7 +2302,7 @@ internal class MainActivity : Activity() {
             val tint = if (dark()) 0xffff9aa7.toInt() else 0xffa63041.toInt()
             val fill = if (dark()) 0xff39252a.toInt() else 0xfff9e8eb.toInt()
             setTextColor(tint)
-            background = focusSurface(fill, dp(14).toFloat(), tint)
+            background = interactive(fill, dp(14).toFloat(), tint)
         }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         spacer(box, 8)
         box.addView(button(b("Cancel", "Отмена")) { sheet?.dismiss() }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -2320,7 +2352,7 @@ internal class MainActivity : Activity() {
         clearNotice.run()
         val banner = line().apply {
             setPaddingRelative(dp(14), dp(10), dp(if (action == null) 14 else 8), dp(10))
-            background = shape(colors.raised, dp(16).toFloat(), colors.line)
+            background = material(colors.raised, dp(16).toFloat(), colors.line)
             elevation = dp(2).toFloat()
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }

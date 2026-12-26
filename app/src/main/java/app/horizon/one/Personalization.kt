@@ -37,7 +37,7 @@ internal fun MainActivity.homeLayout() = template().layout(::setting)
 internal fun MainActivity.personalization() {
     val body = scroll()
     fun group(parent: LinearLayout): LinearLayout = line(true).also {
-        it.background = shape(colors.surface, dp(16).toFloat(), colors.line)
+        it.background = material(colors.surface, dp(16).toFloat(), colors.line)
         it.clipToOutline = true
         parent.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
@@ -49,6 +49,8 @@ internal fun MainActivity.personalization() {
         }
         spacer(body, 8)
     }
+    sectionTitle("Interface style", "Стиль интерфейса")
+    styleChooser(body)
     sectionTitle("Appearance", "Внешний вид")
     preference(group(body), b("Theme", "Тема"), themeName(), "theme") { themeOptions() }
     spacer(body, 20)
@@ -90,7 +92,7 @@ internal fun MainActivity.personalization() {
             val card = cards.getChildAt(index)
             val active = mode == selected
             card.isSelected = active
-            card.background = focusSurface(colors.surface, dp(17).toFloat(), colors.ink,
+            card.background = interactive(colors.surface, dp(17).toFloat(), colors.ink,
                 if (active) colors.accent else colors.line)
             checks[index].animate().cancel()
             checks[index].alpha = 1f
@@ -228,6 +230,7 @@ private class HomePreview(private val host: MainActivity, private val mode: Home
 
     init {
         background = shape(host.colors.bg, host.dp(12).toFloat())
+        if (host.modern) viewport.background = HorizonLight(host.colors.bg,host.colors.accent,host.dark())
         clipToOutline = true
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         descendantFocusability = FOCUS_BLOCK_DESCENDANTS
@@ -243,7 +246,8 @@ private class HomePreview(private val host: MainActivity, private val mode: Home
         val bar = host.line()
         val size = host.dp(UI.navigation)
         val radius = size / 2f
-        bar.background = shape(host.colors.surface, radius, host.colors.line)
+        val strip = if (host.modern) host.line() else dock
+        (if (host.modern) strip else bar).background = host.material(host.colors.surface, radius, host.colors.line)
         for (key in host.buttons(LayoutScope.HOME)) {
             val icon = actionIcon(key)
             val symbol = Symbol(host, icon, host.colors.ink, opticalSize = 28)
@@ -251,9 +255,10 @@ private class HomePreview(private val host: MainActivity, private val mode: Home
             if (icon == "tabs") symbol.updateCount(host.list(TAB).size.coerceAtMost(99).toString())
             bar.addView(symbol, LinearLayout.LayoutParams(0, size - host.dp(6), 1f))
         }
-        dock.addView(bar, LinearLayout.LayoutParams(0, size, 1f))
-        dock.addView(Symbol(host, "more", host.colors.ink, opticalSize = 28).apply {
-            background = shape(host.colors.surface, radius, host.colors.line)
+        if (host.modern) dock.addView(strip,LinearLayout.LayoutParams(MATCH_PARENT,size))
+        strip.addView(bar, LinearLayout.LayoutParams(0, size, 1f))
+        strip.addView(Symbol(host, "more", host.colors.ink, opticalSize = 28).apply {
+            if (!host.modern) background = shape(host.colors.surface, radius, host.colors.line)
         }, LinearLayout.LayoutParams(size, size).apply { marginStart = host.dp(8) })
         viewport.addView(dock, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
     }
